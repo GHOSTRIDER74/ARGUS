@@ -1817,7 +1817,7 @@ export function FabCity3D({
                   gap: 5,
                   transition: "all 0.15s ease",
                 }}
-                title={t === "tour" ? "Autonomous Wafer Process Flow Tour" : t === "tech" ? "Follow Cleanroom Technician" : undefined}
+                title={t === "tour" ? "Autonomous PCB Production Flow Tour" : t === "tech" ? "Follow Cleanroom Technician" : undefined}
               >
                 <I size={12} /> {l}
               </button>
@@ -2111,7 +2111,7 @@ export function FabCity3D({
 
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 12 }}>
             {[
-              { label: "Wafers Processed", value: (selectedMachine.records_processed || 0).toLocaleString() },
+              { label: "PCB Units Processed", value: (selectedMachine.records_processed || 0).toLocaleString() },
               { label: "Anomaly Index", value: (selectedMachine.hybrid_score || 0).toFixed(3) },
             ].map(({ label, value }) => (
               <div key={label} style={{ background: "rgba(255,255,255,0.05)", padding: "8px 12px", borderRadius: 14, border: "1px solid rgba(255,255,255,0.08)" }}>

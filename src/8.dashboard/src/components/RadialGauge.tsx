@@ -1,6 +1,7 @@
 interface RadialGaugeProps {
   value: number; // 0 to 1
   label?: string;
+  sublabel?: string;
   color?: string;
   size?: number;
   strokeWidth?: number;
@@ -9,6 +10,7 @@ interface RadialGaugeProps {
 export function RadialGauge({ 
   value, 
   label, 
+  sublabel = "Drift",
   color = "#10B981", 
   size = 96, 
   strokeWidth = 7 
@@ -57,7 +59,7 @@ export function RadialGauge({
             {Math.round(clamped * 100)}%
           </span>
           <span className="text-[9px] font-mono text-slate-400 uppercase tracking-widest -mt-0.5">
-            Drift
+            {sublabel}
           </span>
         </div>
       </div>

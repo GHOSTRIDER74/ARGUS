@@ -30,12 +30,12 @@ export function ImpactFinancial() {
             Techno-Economic & Yield Impact (INR)
           </h1>
           <p className="font-body-md text-body-md text-on-surface-variant mt-1">
-            Quantifying wafer scrap loss (₹41,665/unit), cleanroom downtime (₹2,08,325/hr), and operational energy tariffs (₹12.50/kWh).
+            Quantifying PCB board & electronic scrap loss (₹41,665/unit), cleanroom downtime (₹2,08,325/hr), and operational energy tariffs (₹12.50/kWh).
           </p>
         </div>
         <div className="flex items-center gap-2">
           <span className="px-3 py-1 rounded-full bg-surface-container font-label-caps text-label-caps text-on-surface">
-            TOTAL ANALYZED: {aggregate.total_records || 1567} WAFERS
+            TOTAL ANALYZED: {aggregate.total_records || 1567} PCB UNITS
           </span>
         </div>
       </div>
@@ -124,7 +124,9 @@ export function ImpactFinancial() {
         <div className="flex items-center justify-between pb-3 border-b border-outline-variant/20">
           <div>
             <h2 className="font-headline-md text-headline-md font-bold text-primary">Rolling Financial Impact (50 Moving Window — INR)</h2>
-            <p className="text-xs text-on-surface-variant mt-0.5">Cumulative yield scrap losses and RF power deviation billing in Indian Rupees (₹).</p>
+            <p className="text-xs text-on-surface-variant font-mono mt-0.5">
+              Y-axis: Cumulative financial impact cost in Indian Rupees (₹) · X-axis: PCB batch run index (50-unit moving window)
+            </p>
           </div>
           <span className="material-symbols-outlined text-secondary text-[22px]">show_chart</span>
         </div>
@@ -134,6 +136,8 @@ export function ImpactFinancial() {
             data={timeseries}
             xKey="index"
             yKey="total_cost"
+            xLabel="PCB Batch Window (50-unit moving window)"
+            yLabel="Impact Cost (₹ INR)"
             color="var(--accent-primary)"
             height={380}
             valueFormatter={(v) => `₹${v.toLocaleString('en-IN')}`}

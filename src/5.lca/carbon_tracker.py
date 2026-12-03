@@ -74,7 +74,10 @@ class CarbonTracker:
             energy = float(row.get("energy_loss_kwh", 0))
             co2 = float(row.get("co2_emission_kg", 0))
             rf_dev = energy / ENERGY_CONVERSION_FACTOR if ENERGY_CONVERSION_FACTOR else 0
-            efficiency = max(0, BASELINE_EFFICIENCY - (rf_dev * 0.02))
+            nominal_rf = self._baseline_rf_power if self._baseline_rf_power > 0 else 3000.0
+            rel_dev = rf_dev / nominal_rf
+            # Cleanroom electrical efficiency: 95% baseline target, decaying realistically with RF power deviation
+            efficiency = max(0.70, min(0.99, BASELINE_EFFICIENCY - (rel_dev * 2.0)))
 
             cum_energy += energy
             cum_co2 += co2
@@ -150,7 +153,9 @@ class CarbonTracker:
         energy = float(record.get("energy_loss_kwh", 0))
         co2 = float(record.get("co2_emission_kg", 0))
         rf_dev = energy / ENERGY_CONVERSION_FACTOR if ENERGY_CONVERSION_FACTOR else 0
-        efficiency = max(0, BASELINE_EFFICIENCY - (rf_dev * 0.02))
+        nominal_rf = self._baseline_rf_power if self._baseline_rf_power > 0 else 3000.0
+        rel_dev = rf_dev / nominal_rf
+        efficiency = max(0.70, min(0.99, BASELINE_EFFICIENCY - (rel_dev * 2.0)))
 
         return {
             "energy_loss_kwh": round(energy, 6),

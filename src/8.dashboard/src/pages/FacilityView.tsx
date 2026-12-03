@@ -18,7 +18,7 @@ import {
   Box
 } from "lucide-react";
 
-// Standard semiconductor wafer fabrication stage sequence
+// Standard electronics & PCB board fabrication stage sequence
 const FAB_STAGES = [
   {
     step: 1,
@@ -48,7 +48,7 @@ const FAB_STAGES = [
     isDual: true,
     chambers: ["ETCH-01", "ETCH-02"],
     icon: Cpu,
-    desc: "Parallel RF plasma wafer etching",
+    desc: "Parallel RF plasma PCB etching",
     keyParam: "rf_power",
     unit: "W"
   },
@@ -58,7 +58,7 @@ const FAB_STAGES = [
     name: "Chemical Mechanical Polish",
     stage: "CMP Polish",
     icon: RotateCw,
-    desc: "Wafer planarization & pad polishing",
+    desc: "Board planarization & pad polishing",
     keyParam: "pad_pressure",
     unit: "psi"
   },
@@ -144,7 +144,7 @@ export function FacilityView() {
             Spatial Digital Twin & Fab Topology
           </h1>
           <p className="font-body-md text-body-md text-on-surface-variant mt-1">
-            Real-time cyber-physical cleanroom pipeline mapping wafer conduits, tool telemetry, and thermal drift states.
+            Real-time cyber-physical cleanroom pipeline mapping board routing, tool telemetry, and thermal drift states.
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -171,6 +171,7 @@ export function FacilityView() {
             <RadialGauge
               value={facility.total_machines > 0 ? facility.healthy / facility.total_machines : 1}
               label="Healthy Tool Ratio"
+              sublabel="Healthy"
               size={180}
               strokeWidth={14}
               color={getHealthColor(facility.overall_health)}
@@ -221,7 +222,7 @@ export function FacilityView() {
                 </div>
 
                 <div className="p-3.5 bg-surface-container-low rounded-2xl border border-outline-variant/30">
-                  <div className="text-[10px] font-label-caps text-on-surface-variant uppercase font-bold mb-1">Processed Wafers</div>
+                  <div className="text-[10px] font-label-caps text-on-surface-variant uppercase font-bold mb-1">Processed PCB Boards</div>
                   <div className="text-2xl font-bold font-mono text-primary">
                     {selectedMachine.records_processed.toLocaleString()}
                   </div>
@@ -275,8 +276,8 @@ export function FacilityView() {
             </h2>
             <div className="font-body-md text-sm text-on-surface-variant mt-0.5">
               {viewMode === "3d"
-                ? "Interactive 3D digital twin: wafer flow conduits, glowing telemetry towers & real-time drift alerts"
-                : "End-to-end sequential wafer fabrication stages (Click a tool to inspect)"}
+                ? "Interactive 3D digital twin: production line routing, glowing telemetry towers & real-time drift alerts"
+                : "End-to-end sequential PCB & electronics fabrication stages (Click a tool to inspect)"}
             </div>
           </div>
 

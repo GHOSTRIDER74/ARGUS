@@ -66,7 +66,7 @@ export function Simulation() {
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
               <label className="block text-xs font-label-caps text-on-surface-variant uppercase font-bold mb-1.5">
-                Simulation Length (Wafers)
+                Simulation Length (PCB / Electronic Units)
               </label>
               <input 
                 type="number" 
@@ -181,10 +181,15 @@ export function Simulation() {
 
         {/* Right Panel: Output & Graph */}
         <div className="lg:col-span-7 bg-surface-white rounded-3xl p-6 md:p-8 border border-outline-variant/30 shadow-[0_8px_32px_-4px_rgba(61,58,64,0.04)] space-y-6">
-          <div className="flex items-center justify-between pb-3 border-b border-outline-variant/20">
-            <h2 className="font-headline-md text-headline-md font-bold text-primary">Simulation Trajectory & CUSUM Response</h2>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-outline-variant/20 gap-2">
+            <div>
+              <h2 className="font-headline-md text-headline-md font-bold text-primary">Simulation Trajectory & CUSUM Response</h2>
+              <p className="text-xs text-on-surface-variant font-mono mt-0.5">
+                Y-axis: Process parameter amplitude ({form.target_parameter} z-score σ) · X-axis: Sequential PCB simulation step
+              </p>
+            </div>
             {result && (
-              <span className="px-3 py-0.5 rounded-full bg-coral-subtle text-secondary font-mono text-xs font-bold">
+              <span className="px-3 py-0.5 rounded-full bg-coral-subtle text-secondary font-mono text-xs font-bold self-start sm:self-auto">
                 Generated {result.total_generated || (result.data?.length ?? result.sample_records?.length ?? form.n_samples)} Samples
               </span>
             )}
@@ -220,13 +225,13 @@ export function Simulation() {
                     <div className="p-3 rounded-2xl bg-surface-container-low border border-outline-variant/30">
                       <span className="text-[10px] font-label-caps text-on-surface-variant font-bold">Simulated Scrap</span>
                       <div className="text-sm font-bold text-red-600 mt-0.5">
-                        {result.summary.failures} wafers ({result.summary.failure_rate}%)
+                        {result.summary.failures} PCB boards ({result.summary.failure_rate}%)
                       </div>
                     </div>
                     <div className="p-3 rounded-2xl bg-surface-container-low border border-outline-variant/30">
                       <span className="text-[10px] font-label-caps text-on-surface-variant font-bold">Impact Cost</span>
                       <div className="text-sm font-bold text-primary mt-0.5">
-                        ${result.summary.total_cost?.toLocaleString()}
+                        ₹{result.summary.total_cost?.toLocaleString()}
                       </div>
                     </div>
                     <div className="p-3 rounded-2xl bg-surface-container-low border border-outline-variant/30">
@@ -249,6 +254,8 @@ export function Simulation() {
                     data={chartData}
                     xKey="step"
                     yKey={form.target_parameter}
+                    xLabel="Simulation Timestep (PCB Units 1 to N)"
+                    yLabel={`${form.target_parameter} (σ)`}
                     target={0.0}
                     upperLimit={2.0}
                     lowerLimit={-2.0}

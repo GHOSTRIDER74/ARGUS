@@ -19,7 +19,7 @@ export function ModelsDatasets() {
             Datasets & ML Models Catalog
           </h1>
           <p className="font-body-md text-body-md text-on-surface-variant mt-1">
-            SECOM cleanroom high-dimensional wafer fabrication telemetry schema and statistical baseline.
+            SECOM high-dimensional PCB & electronics fabrication telemetry schema and statistical baseline.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -40,7 +40,7 @@ export function ModelsDatasets() {
             {formatNumber(info.total_records, 0)}
           </div>
           <div className="mt-3 flex items-center justify-between font-body-sm text-body-sm text-on-surface-variant">
-            <span>Wafer runs</span>
+            <span>PCB production runs</span>
             <span className="font-label-caps text-label-caps text-emerald-700 font-bold">100% Ingested</span>
           </div>
           <div className="absolute bottom-2 right-2 flex gap-1 opacity-20">
@@ -114,7 +114,7 @@ export function ModelsDatasets() {
           <span className="material-symbols-outlined text-secondary text-[24px]">memory</span>
         </div>
         <p className="text-body-sm text-on-surface-variant leading-relaxed">
-          Collected by McCann et al. from an operational semiconductor cleanroom. Contains 1,567 wafer runs across 590 physical process sensors tracking plasma RF power, gas flows, optical alignment overlay, and chemical polishing. Used for cross-tool digital twin orchestration, CUSUM change-point drift detection, and dynamic LCA energy modeling.
+          Collected by McCann et al. from an operational cleanroom. Contains 1,567 PCB & electronic fabrication runs across 590 physical process sensors tracking plasma RF power, gas flows, optical alignment overlay, and chemical polishing. Used for cross-tool digital twin orchestration, CUSUM change-point drift detection, and dynamic LCA energy modeling.
         </p>
         <div className="p-3 bg-surface-container-low rounded-2xl font-mono text-xs flex justify-between">
           <span>Cleaned Shape: (1567, 450)</span>

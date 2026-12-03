@@ -8,7 +8,7 @@ const ROUTE_MAP: Record<string, { title: string; subtitle: string; icon: string 
   "/app/drift": { title: "Drift & Diagnosis", subtitle: "Root cause analysis via CUSUM and LSTM Autoencoders", icon: "insights" },
   "/app/impact": { title: "Impact & Financial", subtitle: "Scrap yield penalties, downtime, and operational cost analysis", icon: "monitoring" },
   "/app/sustainability": { title: "Sustainability / LCA", subtitle: "Carbon footprint and dynamic energy efficiency tracking", icon: "eco" },
-  "/app/models": { title: "Models & Datasets", subtitle: "SECOM fab sensor schema and UCR Wafer benchmarks", icon: "database" },
+  "/app/models": { title: "Models & Datasets", subtitle: "SECOM fab sensor schema and electronics benchmarks", icon: "database" },
   "/app/simulation": { title: "What-If Simulation", subtitle: "Synthetic drift scenario injection and CUSUM evaluation", icon: "tune" },
 };
 

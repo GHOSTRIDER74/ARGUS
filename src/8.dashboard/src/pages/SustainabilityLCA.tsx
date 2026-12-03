@@ -45,9 +45,10 @@ export function SustainabilityLCA() {
           <RadialGauge
             value={currentEff}
             label="Current Energy Efficiency"
+            sublabel="Efficiency"
             size={180}
             strokeWidth={14}
-            color={currentEff >= 0.90 ? '#10B981' : '#FB8D7E'}
+            color={currentEff >= 0.90 ? '#10B981' : currentEff >= 0.85 ? '#F59E0B' : '#FB8D7E'}
           />
           <div className="text-sm text-on-surface-variant mt-4">
             Baseline: <strong className="text-primary font-bold">{(summary.avg_efficiency * 100).toFixed(1)}%</strong> <br />
@@ -102,13 +103,20 @@ export function SustainabilityLCA() {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <div className="bg-surface-white rounded-3xl p-6 md:p-8 border border-outline-variant/30 shadow-[0_8px_32px_-4px_rgba(61,58,64,0.04)] space-y-4">
           <div className="flex items-center justify-between pb-3 border-b border-outline-variant/20">
-            <h2 className="font-headline-md text-headline-md font-bold text-primary">Energy Loss Progression (kWh)</h2>
+            <div>
+              <h2 className="font-headline-md text-headline-md font-bold text-primary">Energy Loss Progression (kWh)</h2>
+              <p className="text-xs text-on-surface-variant font-mono mt-0.5">
+                Y-axis: Energy lost due to RF drift (kWh) · X-axis: Sequential PCB production run index
+              </p>
+            </div>
             <span className="material-symbols-outlined text-secondary text-[20px]">trending_up</span>
           </div>
           <TrendChart
             data={timeseries}
             xKey="index"
             yKey="energy_loss_kwh"
+            xLabel="PCB Production Run Index"
+            yLabel="Energy Loss (kWh)"
             color="var(--accent-primary)"
             height={280}
           />
@@ -116,13 +124,20 @@ export function SustainabilityLCA() {
 
         <div className="bg-surface-white rounded-3xl p-6 md:p-8 border border-outline-variant/30 shadow-[0_8px_32px_-4px_rgba(61,58,64,0.04)] space-y-4">
           <div className="flex items-center justify-between pb-3 border-b border-outline-variant/20">
-            <h2 className="font-headline-md text-headline-md font-bold text-primary">Efficiency Tracking</h2>
+            <div>
+              <h2 className="font-headline-md text-headline-md font-bold text-primary">Efficiency Tracking</h2>
+              <p className="text-xs text-on-surface-variant font-mono mt-0.5">
+                Y-axis: Energy efficiency ratio (Cleanroom Target: 95%) · X-axis: Sequential PCB production run index
+              </p>
+            </div>
             <span className="material-symbols-outlined text-emerald-600 text-[20px]">verified</span>
           </div>
           <TrendChart
             data={efficiency}
             xKey="index"
             yKey="avg_efficiency"
+            xLabel="PCB Production Run Index"
+            yLabel="Efficiency (Ratio)"
             target={0.95}
             color="#10B981"
             height={280}

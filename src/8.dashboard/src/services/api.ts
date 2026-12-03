@@ -2,7 +2,7 @@ const API_BASE = "http://localhost:8000/api";
 
 export const api = {
   getHealth: () => fetch(`${API_BASE}/health`).then(r => r.json()),
-  
+
   // Twin
   getMachines: () => fetch(`${API_BASE}/twin/machines`).then(r => r.json()),
   getMachine: (id: string) => fetch(`${API_BASE}/twin/machines/${id}`).then(r => r.json()),
