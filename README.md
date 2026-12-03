@@ -1,86 +1,136 @@
-# ARGUS: Semiconductor Fab Digital Twin with Hybrid Drift Detection
+# ARGUS: Digital Twin and Hybrid Drift Analytics for Semiconductor Telemetry
 
-ARGUS replays real semiconductor fab sensor data (the UCI **SECOM** dataset) as a live telemetry stream into a **digital twin** of six process tools. It flags **process drift** with a hybrid of **adaptive CUSUM** and an **LSTM autoencoder**, and it estimates the **financial** and **carbon** impact of that drift. Everything is shown on a React dashboard.
+ARGUS replays the public UCI **SECOM** dataset as a telemetry stream into a software digital twin of a six-workcell fab line. It runs two drift detectors side by side (an adaptive **CUSUM** and an **LSTM autoencoder**), ranks the channels behind an alert with **Kernel SHAP**, and turns drift severity into scrap, downtime, electricity cost and Scope 2 CO2e estimates. Results are shown on a React dashboard.
 
-> Final-year project, Department of AI & DS, BMSCE (Project Work Phase 2).
+> Final-year project, Department of AI & DS, B.M.S. College of Engineering, Bengaluru.
+> Paper: *ARGUS: A Digital Twin and Hybrid Drift Analytics Framework for Semiconductor Manufacturing Telemetry* (Shruthi K. R., Akarsh Naik, Amogh Manjunath, Manoj Kumar N.).
 > Full requirements: [SRS.md](SRS.md).
+
+---
+
+## Read this first: how SECOM is mapped to process steps
+
+**It isn't. We assigned it.**
+
+SECOM [1] is anonymised. The UCI page gives the number of features, the pass/fail labels and time stamps. It gives **no sensor names and no process step or tool for any column**, and we know of no public source that does. So the process-step structure in ARGUS is imposed on the data, not recovered from it.
+
+The rule is fixed and the code is in [`EDA/preprocessing.py`](EDA/preprocessing.py):
+
+1. Parse the time stamps. Rows are already in time order (19 July to 17 October 2008), so the original order is kept.
+2. Drop features where fewer than 50% of values are observed (28 features).
+3. Drop features with one distinct value or fewer (116 features). The two filters don't overlap, so 590 − 28 − 116 = **446** features remain.
+4. Take the **first 20** of the 446, in ascending SECOM column order.
+5. Name them in blocks of four: etch, deposition, CMP, lithography, wet clean.
+
+Only 20 of 446 features are used by the twin. That is a modelling choice (four channels for each of five station types). It does not mean the other 426 are uninformative.
+
+**The labels are names for software channels. They carry no physical meaning.** Several channels have values that couldn't be real for the quantity they are named after (for example `pad_pressure` and `slurry_flow` are centred on zero, `particle_count` is entirely negative), and the four etch channels are almost uncorrelated, which a real etcher would not be. Detection results depend only on the numbers in SECOM features 1–4. Anything that depends on what a channel *means* (the energy, carbon and cost numbers, the SHAP "root cause") is an illustration of the calculation, not a measurement.
+
+The full table is below and is also shipped as [`secom_surrogate_channel_map.csv`](secom_surrogate_channel_map.csv). Feature index is the 1-based column number in `secom.data`. Statistics are on raw values before imputation.
+
+| Channel | SECOM feature | Surrogate label | Workcell | Mean | Std |
+|---|---:|---|---|---:|---:|
+| C1 | 1 | rf_power | ETCH-01/02 | 3014.45 | 73.62 |
+| C2 | 2 | etch_rate | ETCH-01/02 | 2495.85 | 80.41 |
+| C3 | 3 | chamber_pressure | ETCH-01/02 | 2200.55 | 29.51 |
+| C4 | 4 | etchant_gas_flow | ETCH-01/02 | 1396.38 | 441.69 |
+| C5 | 5 | dep_temp | DEP-01 | 4.20 | 56.36 |
+| C6 | 7 | gas_flow_rate | DEP-01 | 101.11 | 6.24 |
+| C7 | 8 | film_thickness | DEP-01 | 0.12 | 0.01 |
+| C8 | 9 | chamber_vacuum | DEP-01 | 1.46 | 0.07 |
+| C9 | 10 | pad_pressure | CMP-01 | −0.0008 | 0.015 |
+| C10 | 11 | slurry_flow | CMP-01 | 0.0001 | 0.009 |
+| C11 | 12 | rotation_speed | CMP-01 | 0.96 | 0.01 |
+| C12 | 13 | friction_coefficient | CMP-01 | 199.96 | 3.26 |
+| C13 | 15 | focus_offset | LITHO-01 | 9.01 | 2.80 |
+| C14 | 16 | exposure_dose | LITHO-01 | 413.09 | 17.22 |
+| C15 | 17 | alignment_error | LITHO-01 | 9.91 | 2.40 |
+| C16 | 18 | lens_temp | LITHO-01 | 0.97 | 0.01 |
+| C17 | 19 | bath_temp | CLEAN-01 | 190.05 | 2.78 |
+| C18 | 20 | chemical_ph | CLEAN-01 | 12.48 | 0.22 |
+| C19 | 21 | rinse_flow | CLEAN-01 | 1.41 | 0.02 |
+| C20 | 22 | particle_count | CLEAN-01 | −5618.39 | 626.82 |
+
+Features 6 and 14 are missing from the list because they don't pass the filters in steps 2–3.
+
+To rebuild the table from the raw file and check it yourself:
+
+```bash
+python scripts/prepare_data.py          # downloads SECOM into data/raw/ and runs EDA/preprocessing.py
+# EDA/preprocessing.py rewrites secom_surrogate_channel_map.csv and data/processed/secom_processed.csv
+```
+
+The twin's routing is also synthetic. SECOM has no tool IDs, so each record goes to ETCH-01 or ETCH-02 by its index modulo 2.
 
 ---
 
 ## How it works
 
 ```
-SECOM CSV (1,567 runs) ─► 1.ingestion ─► 2.twin ─────────► 7.api (FastAPI :8000) ─► 8.dashboard (React :5173)
-                          streamer       6 machines           21 REST routes          7 pages
-                          (replay)       + hybrid detection
-                                         (3.drift: CUSUM + LSTM-AE)
-                                         4.impact (₹ cost) · 5.lca (kWh, CO₂) · 6.simulation (what-if)
+SECOM files (1,567 runs) ─► 1.ingestion ─► 2.twin ─────────► 7.api (FastAPI :8000) ─► 8.dashboard (React :5173)
+                            replay         6 workcells        REST routes              operator pages
+                                           + hybrid detection
+                                           (3.drift: CUSUM + LSTM-AE)
+                                           4.impact (cost) · 5.lca (kWh, CO2e) · 6.simulation (what-if)
 ```
 
-1. **Ingestion** (`src/1.ingestion/streamer.py`): holds a cursor into the processed SECOM file and hands out the next N records on request. The dashboard pulls 10 records per second. The stream stops at record 1,567, and **Replay** resets the stream and the twin together.
-2. **Digital twin** (`src/2.twin/state_manager.py`): six virtual tools in fab order (DEP-01, LITHO-01, ETCH-01, ETCH-02, CMP-01, CLEAN-01), each watching four sensors. The two etchers take alternate records.
-3. **Hybrid drift detection** (`src/2.twin` + `src/3.drift/live_lstm.py`):
-   - **CUSUM** per sensor: allowance k = 1.2, decay 0.75 when in control and 0.95 when out of control.
-   - **LSTM autoencoder** on the last 30 etch records (4 channels). It alarms when the reconstruction error is above τ₉₉ = 1.02, the 99th percentile on normal data.
-   - **WARNING** if CUSUM > 8, **or** any sensor is outside ±2σ, **or** the LSTM error is above τ.
-   - **CRITICAL** if CUSUM > 15, **or** 3 or more sensors are outside ±2σ, **or** both detectors alarm together.
-   - Every event records which detector fired (`CUSUM`, `LSTM-AE`, or `CUSUM + LSTM-AE`) and the root-cause sensor.
-4. **Explainability** (`src/3.drift/drift_explainer.py`): Kernel SHAP on a gradient-boosting surrogate, run offline in the Module 3 pipeline.
-5. **Impact** (`src/4.impact`) and **LCA** (`src/5.lca`): scrap, downtime and energy cost, plus wasted kWh and kg CO₂ (0.42 kg/kWh). These are computed over the whole dataset.
-6. **What-if simulation** (`src/6.simulation`): injects gradual, sudden or cyclical drift into synthetic data and shows when CUSUM catches it.
+- **CUSUM:** absolute-deviation CUSUM per channel, k = 1.2, decay 0.75 in control and 0.95 out of control, limit h = 15.
+- **LSTM autoencoder:** 30-record windows over the four etch channels (C1–C4), hidden size 32, alarm when reconstruction error is above τ99, the 99th percentile on held-out baseline windows.
+- **Fusion in the benchmark:** logical OR of the two (Tables 5–6).
+- **Health rule in the live twin:** WARNING when CUSUM > 8, any |z| > 2, or LSTM error > τ99; CRITICAL when CUSUM > 15, ≥ 3 violations, or both engines alarm together (CUSUM-confirmed escalation). Each event records which engine fired. The live autoencoder runs on the etch tools and has τ99 = 1.02.
+- **Root cause:** online, the channel with the highest CUSUM statistic (or the largest reconstruction error for an autoencoder-only alarm). Offline, a gradient-boosting surrogate plus Kernel SHAP on window means.
+- **Cost and carbon:** all constants (scrap cost, downtime cost, tariff, 0.42 kg CO2e/kWh, the RF-power energy proxy) are assumptions stated in the paper. Replace them with site data before reading anything into the totals.
 
-### Accuracy of the hybrid rule
+## Reproducing the paper's benchmark
 
-These results come from 36 injected drifts replayed through the live twin (`scripts/eval_live_twin.py`).
+The benchmark behind Tables 5 and 6 of the paper is [`src/3.drift/real_benchmark.py`](src/3.drift/real_benchmark.py).
 
-| Metric | CUSUM only | Hybrid |
-|---|---|---|
-| Critical drifts detected | 86.1% | **100%** |
-| Mean time to critical alert | 93.0 records | **8.9 records** |
-| Warning F1 | 0.717 | **0.792** |
-| Cyclical-drift F1 | 0.405 | **0.71** |
-| Warning false-alarm rate | **18.8%** | 34.8% |
-
-The hybrid catches every critical drift, and catches it much sooner. The cost is more warning-level false alarms, because normal SECOM data already drifts.
-
----
-
-## Project layout
-
-```
-.github/workflows/ci.yml   CI: lint + unit tests (Python), production build (dashboard)
-EDA/preprocessing.py       raw SECOM -> data/processed/secom_processed.csv (20 named sensors, z-scored)
-scripts/
-  prepare_data.py          downloads SECOM from UCI and runs EDA/preprocessing.py
-  eval_live_twin.py        CUSUM-only vs hybrid evaluation (writes results/live_twin_eval.json)
-  generate_fig3_real.py    Fig. 3 of the paper from the real benchmark
-src/
-  1.ingestion/             telemetry replay
-  2.twin/                  digital twin + hybrid health rule
-  3.drift/                 CUSUM, LSTM-AE (offline + live), SHAP, real benchmark, Module 3 pipeline
-  4.impact/  5.lca/  6.simulation/
-  7.api/main.py            FastAPI backend
-  8.dashboard/             React + Vite + Tailwind dashboard
-tests/test_hybrid_twin.py  unit tests for the hybrid rule
-figures/                   paper figures
+```bash
+python scripts/prepare_data.py
+python src/3.drift/real_benchmark.py --seeds 3 --epochs 20
+# writes results/real_benchmark_results.json
 ```
 
-`data/`, `results/` and `trained_models/` are generated locally and are not committed.
+Setup as in the paper:
 
----
+- Channels C1–C4 (SECOM features 1–4), re-standardised with the mean and std of records 0–499.
+- LSTM-AE trained on windows ending before record 400. τ99 set on windows ending at records 400–499. Evaluation covers every window ending at record 500 or later.
+- Three drift types (gradual ramp +0.04σ per record, sudden step +3σ, cyclical ±1.5σ with period 50) injected into each of the four channels at onsets 800, 1000 and 1200: 36 scenarios, times 3 training seeds, 108 runs.
+- Detectors: EWMA (λ = 0.2, L = 3), CUSUM, LSTM-AE, and CUSUM OR LSTM-AE.
+- Metrics: F1 over evaluation windows, false alarm rate on pre-onset windows, and latency in windows.
 
-## Setup (first time)
+What the paper reports (your numbers may differ slightly with torch version and hardware):
 
-You need **Python 3.10+** and **Node.js 20+**.
+| Method | Latency (windows) | FAR (%) | F1 |
+|---|---:|---:|---:|
+| EWMA | 3.3 | 35.1 | 0.75 |
+| CUSUM | 158.6 | 0.0 | 0.66 |
+| LSTM-AE | 3.5 | 31.0 | 0.80 |
+| ARGUS (OR fusion) | 3.5 | 31.0 | 0.80 |
 
-```powershell
-git clone -b setup-project-hybrid https://github.com/GHOSTRIDER74/ARGUS.git
+CUSUM is strong on sudden steps (F1 0.99) and gradual ramps (0.93) with no false alarms, but misses zero-mean oscillations (F1 0.05). The autoencoder catches oscillations (F1 0.71) but raises false alarms because SECOM drifts on its own after the baseline period. **OR fusion gives exactly the autoencoder's numbers**, so in its current form it does not beat either engine alone. This is stated as a negative result in the paper.
+
+`scripts/eval_live_twin.py` is a different test: it replays the same 36 injections through the live twin and compares CUSUM alone against the twin's WARNING/CRITICAL rule. Its numbers are not the paper's Table 5:
+
+| Live twin (36 runs) | CUSUM only | Graded hybrid |
+|---|---:|---:|
+| Alert F1 / FAR | 0.717 / 18.8% | 0.792 / 34.8% |
+| Critical F1 / FAR | 0.579 / 0.0% | 0.736 / 6.1% |
+| Critical drifts detected | 86.1% | 100% |
+| Mean latency to critical (records) | 93.0 | 8.9 |
+
+## Setup
+
+Python 3.10+ and Node.js 20+.
+
+```bash
+git clone https://github.com/GHOSTRIDER74/ARGUS.git
 cd ARGUS
 python -m venv venv
-.\venv\Scripts\activate            # Linux/macOS: source venv/bin/activate
+source venv/bin/activate          # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 
-python scripts/prepare_data.py     # downloads SECOM and builds data/processed/secom_processed.csv
+python scripts/prepare_data.py    # downloads SECOM, builds data/processed/secom_processed.csv
 
 cd src/8.dashboard
 npm install
@@ -89,34 +139,56 @@ cd ../..
 
 ## Run
 
-Use two terminals from the project root.
+Two terminals from the project root.
 
-```powershell
-# Terminal 1: backend API on http://localhost:8000 (docs at /docs)
-.\venv\Scripts\python.exe src/7.api/main.py
+```bash
+# Terminal 1: API on http://localhost:8000 (docs at /docs)
+python src/7.api/main.py
 ```
 
-```powershell
+```bash
 # Terminal 2: dashboard on http://localhost:5173
 cd src/8.dashboard
 npm run dev
 ```
 
-Open **http://localhost:5173** and go to **Digital Twin**.
+Open http://localhost:5173 and go to **Digital Twin**. On first start the API trains the live LSTM autoencoder (a few seconds) and saves it to `trained_models/live_lstm/`.
 
-The first time the API starts, it trains the live LSTM autoencoder (takes a few seconds) and saves it to `trained_models/live_lstm/`.
+Other commands:
 
-**Opening the dashboard from another device on the same Wi-Fi:** use `http://<this-pc-ip>:5173`. Vite listens on the LAN and forwards `/api` to the backend, so only port 5173 needs to be allowed through the firewall.
-
-## Optional
-
-```powershell
-python src/3.drift/real_benchmark.py   # real CUSUM / EWMA / LSTM benchmark -> shown on the Drift page
-python scripts/eval_live_twin.py       # CUSUM-only vs hybrid table above
-python src/3.drift/pipeline.py         # offline Module 3 demo: CUSUM + LSTM-AE + SHAP plot
-pytest tests -v                        # unit tests
+```bash
+python src/3.drift/pipeline.py    # offline demo: CUSUM + LSTM-AE + SHAP plot
+pytest tests -v                   # unit tests
 ```
 
-## Notes on the data
+## Repository layout
 
-SECOM has 590 anonymous sensor columns. The preprocessing keeps 20 of them and **gives them process names** (`rf_power`, `etch_rate`, `chamber_pressure`, …) so each tool in the twin has four meaningful channels. The names are labels chosen by this project, not the original sensor meanings. All values are standardised (z-scores), so 0 is nominal and ±2 is the control limit.
+```
+EDA/preprocessing.py       SECOM preprocessing and the surrogate channel assignment
+secom_surrogate_channel_map.csv   the channel table above, machine-readable
+scripts/                   data download, live-twin evaluation, Fig. 3
+src/1.ingestion/           record streamer
+src/2.twin/                digital twin state manager
+src/3.drift/               CUSUM, LSTM-AE, SHAP, benchmark, offline pipeline
+src/4.impact/ 5.lca/ 6.simulation/
+src/7.api/                 FastAPI backend
+src/8.dashboard/           React + Vite dashboard
+tests/                     unit tests
+```
+
+`data/`, `results/` and `trained_models/` are generated locally and are not committed.
+
+## Limitations
+
+- The feature-to-process-step mapping is ours (see the top of this file). Findings about specific physical faults, root causes or energy use need a dataset with documented sensors.
+- The autoencoder and its threshold are frozen after records 0–499, while SECOM keeps drifting. That causes the 31% false alarm rate. Retraining or adaptive thresholds are future work.
+- Imputation medians and winsorisation percentiles are computed over all 1,567 records, so a little information from the evaluation period enters preprocessing.
+- ARGUS was tested by replaying SECOM with synthetic drift injected, not on live tool data, and it is advisory only.
+
+## Reference
+
+[1] M. McCann and A. Johnston (2008). SECOM. UCI Machine Learning Repository. https://doi.org/10.24432/C54305
+
+## License
+
+MIT

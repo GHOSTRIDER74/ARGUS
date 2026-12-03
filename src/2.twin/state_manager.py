@@ -277,7 +277,7 @@ class StateManager:
 
         if machine.health != HealthState.HEALTHY and old_health == HealthState.HEALTHY:
             event = {
-                "id": f"DRF-{int(time.time())}-{machine.machine_id}",
+                "id": f"DRF-{int(time.time())}-{machine.machine_id}-{machine.records_processed}",  # unique per tool and record
                 "time": time.strftime("%H:%M:%S"),
                 "index": machine.records_processed,
                 "machine_id": machine.machine_id,

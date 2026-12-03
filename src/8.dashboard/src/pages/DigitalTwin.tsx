@@ -1,369 +1,684 @@
-import { useEffect, useRef, useState } from "react";
-import { Area, AreaChart, ReferenceLine, ResponsiveContainer, Tooltip, YAxis } from "recharts";
-import { Pause, Play, RotateCcw, Radio, Cpu, ShieldAlert, Activity, BrainCircuit } from "lucide-react";
+import { useEffect, useState } from "react";
 import { api } from "../services/api";
+import { RadialGauge } from "../components/RadialGauge";
 import { StatusBadge } from "../components/StatusBadge";
 import { AnimatedNumber } from "../components/AnimatedNumber";
+import { cn } from "../lib/utils";
+import {
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+  ReferenceLine
+} from "recharts";
 
-type Machine = {
-  machine_id: string; stage: string; health: string; drift_severity: number;
-  cusum_scores: Record<string, number>; parameters: Record<string, number>;
-  lstm_score: number; lstm_threshold: number; detected_by: string; hybrid_score: number;
-  root_causes: string[]; records_processed: number;
+const DEFAULT_MACHINE_PARAMS: Record<string, string[]> = {
+  "ETCH-01": ["rf_power", "etch_rate", "chamber_pressure", "etchant_gas_flow"],
+  "ETCH-02": ["rf_power", "etch_rate", "chamber_pressure", "etchant_gas_flow"],
+  "DEP-01": ["dep_temp", "gas_flow_rate", "film_thickness", "chamber_vacuum"],
+  "CMP-01": ["pad_pressure", "slurry_flow", "rotation_speed", "friction_coefficient"],
+  "LITHO-01": ["focus_offset", "exposure_dose", "alignment_error", "lens_temp"],
+  "CLEAN-01": ["bath_temp", "chemical_ph", "rinse_flow", "particle_count"],
 };
 
-const LINE = ["DEP-01", "LITHO-01", "ETCH", "CMP-01", "CLEAN-01"];             // fab order; ETCH holds ETCH-01/02
-const HEALTH = {
-  healthy:  { ring: "#34D399", glow: "rgba(52,211,153,0.25)" },
-  warning:  { ring: "#FBBF24", glow: "rgba(251,191,36,0.30)" },
-  critical: { ring: "#F87171", glow: "rgba(248,113,113,0.40)" },
-} as Record<string, { ring: string; glow: string }>;
-const WARN_H = 8, CRIT_H = 15, BAR_MAX = 20;
-const HISTORY = 90;
+// Values come straight from the twin API. The LSTM autoencoder scores the etch tools only
+// (ETCH-01/02, channels C1-C4); for every other tool there is no autoencoder value to show.
+const getMachineLstmStats = (machine: any): { lstmError: number | null; tau99: number | null } => {
+  const isEtch = String(machine?.machine_id ?? "").startsWith("ETCH");
+  const tau99 = typeof machine?.lstm_threshold === "number" && machine.lstm_threshold > 0 ? machine.lstm_threshold : null;
+  const lstmError = isEtch && tau99 !== null && typeof machine?.lstm_score === "number" ? machine.lstm_score : null;
+  return { lstmError, tau99 };
+};
+
+const getMachineHybridScore = (machine: any) => {
+  const { lstmError, tau99 } = getMachineLstmStats(machine);
+  const cusumScores = machine?.cusum_scores ? Object.values(machine.cusum_scores).map(Number) : [];
+  const sCusum = cusumScores.length > 0 ? Math.max(...cusumScores) : 0;
+  // hybrid_score is computed by the backend: max(S_cusum, 15 * e / tau99 when e > tau99)
+  const sHybrid = typeof machine?.hybrid_score === "number" ? machine.hybrid_score : sCusum;
+  return { sCusum, sHybrid, lstmError, tau99 };
+};
 
 export function DigitalTwin() {
-  const [machines, setMachines] = useState<Machine[]>([]);
-  const [events, setEvents] = useState<any[]>([]);
-  const [selected, setSelected] = useState("ETCH-01");
-  const [running, setRunning] = useState(true);
-  const [ended, setEnded] = useState(false);
-  const [cursor, setCursor] = useState(0);              // position in the SECOM replay (0..total)
-  const [total, setTotal] = useState(1567);
-  const history = useRef<Record<string, { t: number; v: number }[]>>({});
-  const tick = useRef(0);
+  const [machines, setMachines] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [selectedFilter, setSelectedFilter] = useState<string>("all");
+  const [selectedMachineId, setSelectedMachineId] = useState<string>("ETCH-01");
+  const [hybridHistory, setHybridHistory] = useState<Record<string, number[]>>({});
+  const [cursor, setCursor] = useState(0);          // position in the SECOM replay
+  const [totalRecords, setTotalRecords] = useState(1567);
 
-  const refresh = async () => {
-    const res: Machine[] = await api.getMachines();
-    if (!Array.isArray(res)) return;
-    tick.current += 1;
-    for (const m of res) {
-      const h = (history.current[m.machine_id] ??= []);
-      h.push({ t: tick.current, v: m.hybrid_score });
-      if (h.length > HISTORY) h.shift();
+  const fetchTwinState = async () => {
+    try {
+      const res = await api.getMachines();
+      if (res && Array.isArray(res)) {
+        setMachines(res);
+        setHybridHistory(prev => {
+          const next = { ...prev };
+          res.forEach(m => {
+            const { sHybrid } = getMachineHybridScore(m);
+            // real readings only: the chart starts empty and fills one point per poll
+            next[m.machine_id] = [...(prev[m.machine_id] ?? []).slice(-89), sHybrid];
+          });
+          return next;
+        });
+      }
+    } catch (err) {
+      console.error("Twin polling error:", err);
+    } finally {
+      setLoading(false);
     }
-    setMachines(res);
   };
 
   useEffect(() => {
-    refresh().catch(() => {});
-    api.getHealth().then((h) => { setCursor(h.stream_cursor); setTotal(h.total_records); }).catch(() => {});
-    api.getDriftEvents().then((r) => setEvents(r.events ?? [])).catch(() => {});
+    fetchTwinState();
+    api.getHealth().then((h) => { setCursor(h.stream_cursor); setTotalRecords(h.total_records); }).catch(() => {});
+    const interval = setInterval(async () => {
+      try {
+        const r = await api.ingestToTwin(10);
+        if (typeof r?.cursor === "number") setCursor(r.cursor);
+        fetchTwinState();
+      } catch (e) { }
+    }, 1000);
+    return () => clearInterval(interval);
   }, []);
 
-  useEffect(() => {
-    if (!running) return;
-    const id = setInterval(async () => {
-      try {
-        const r = await api.ingestToTwin(10);          // pull the next 10 SECOM records into the twin
-        setEnded(r.ingested === 0);
-        if (typeof r.cursor === "number") setCursor(r.cursor);
-        await refresh();
-        const ev = await api.getDriftEvents();
-        setEvents(ev.events ?? []);
-      } catch { /* API restarting: keep polling */ }
-    }, 1000);
-    return () => clearInterval(id);
-  }, [running]);
-
-  const replay = async () => {
-    await api.resetTelemetry();                          // resets the stream and the twin together
-    setCursor(0); setEnded(false); setEvents([]); history.current = {}; tick.current = 0; setRunning(true);
-  };
-
-  if (!machines.length) {
+  if (loading) {
     return (
-      <div className="py-24 text-center text-on-surface-variant">
-        <div className="w-8 h-8 rounded-full border-2 border-secondary border-t-transparent animate-spin mx-auto mb-3" />
-        <span className="font-mono text-sm">Connecting to the digital twin…</span>
+      <div className="py-24 text-center text-slate-500">
+        <div className="w-9 h-9 rounded-full border-3 border-rose-500 border-t-transparent animate-spin mx-auto mb-3" />
+        <span className="font-mono text-sm tracking-wide">Connecting to cleanroom telemetry twin...</span>
       </div>
     );
   }
 
-  const byId = Object.fromEntries(machines.map((m) => [m.machine_id, m]));
-  const count = (h: string) => machines.filter((m) => m.health === h).length;
-  const alerting = machines.filter((m) => m.health !== "healthy");
-  const byDetector = (d: string) => alerting.filter((m) => m.detected_by === d).length;
-  const etch = [byId["ETCH-01"], byId["ETCH-02"]].filter(Boolean);
-  const tau = etch[0]?.lstm_threshold || 0;
-  const sel = byId[selected] ?? machines[0];
+  const healthyCount = machines.filter(m => m.health === 'healthy').length;
+  const warningCount = machines.filter(m => m.health === 'warning').length;
+  const criticalCount = machines.filter(m => m.health === 'critical' || m.health === 'interlocked').length;
+
+  // Filter machines based on selected stage
+  const filteredMachines = machines.filter(m => {
+    if (selectedFilter === "all") return true;
+    if (selectedFilter === "etch") return m.machine_id?.toLowerCase().includes("etch") || m.stage?.toLowerCase().includes("etch");
+    if (selectedFilter === "dep") return m.machine_id?.toLowerCase().includes("dep") || m.stage?.toLowerCase().includes("deposition");
+    if (selectedFilter === "litho") return m.machine_id?.toLowerCase().includes("litho") || m.stage?.toLowerCase().includes("litho");
+    if (selectedFilter === "cmp") return m.machine_id?.toLowerCase().includes("cmp") || m.stage?.toLowerCase().includes("cmp");
+    return true;
+  });
+
+  const selectedMachine = machines.find(m => m.machine_id === selectedMachineId) || machines[0] || null;
+  const isSelectedCrit = selectedMachine?.health === 'critical' || selectedMachine?.health === 'interlocked';
+  const isSelectedWarn = selectedMachine?.health === 'warning';
+  const selectedBorderAccent = isSelectedCrit
+    ? 'from-rose-500 to-red-600'
+    : isSelectedWarn
+      ? 'from-amber-400 to-orange-500'
+      : 'from-emerald-400 to-teal-500';
+
+  const selectedLstmStats = selectedMachine
+    ? getMachineHybridScore(selectedMachine)
+    : { sCusum: 0, sHybrid: 0, lstmError: null, tau99: null };
+
+  const selectedHistory = (selectedMachine && hybridHistory[selectedMachine.machine_id]) || [];
+  const chartData = selectedHistory.map((val, idx, arr) => {
+    const secondsAgo = arr.length - 1 - idx;
+    return {
+      time: secondsAgo === 0 ? "0s" : `-${secondsAgo}s`,
+      score: val,
+    };
+  });
+
+  const selectedParamKeys = selectedMachine?.parameters && Object.keys(selectedMachine.parameters).length > 0
+    ? Object.keys(selectedMachine.parameters)
+    : (selectedMachine ? (DEFAULT_MACHINE_PARAMS[selectedMachine.machine_id] || ["param_1", "param_2", "param_3", "param_4"]) : []);
 
   return (
-    <div className="space-y-6 text-left">
-      {/* ── KPI strip ── */}
-      <section className="grid grid-cols-2 xl:grid-cols-5 gap-4">
-        <Kpi icon={<Cpu size={16} />} label="Fleet health">
-          <div className="flex items-baseline gap-2">
-            <span className="text-3xl font-bold text-slate-50 font-headline-md"><AnimatedNumber value={count("healthy")} /></span>
-            <span className="text-sm text-slate-400">/ {machines.length} healthy</span>
-          </div>
-          <div className="mt-3 flex h-1.5 rounded-full overflow-hidden bg-slate-800">
-            {(["healthy", "warning", "critical"] as const).map((h) => (
-              <div key={h} style={{ width: `${(count(h) / machines.length) * 100}%`, background: HEALTH[h].ring }} />
-            ))}
-          </div>
-        </Kpi>
-        <Kpi icon={<ShieldAlert size={16} />} label="Active alerts">
-          <div className="flex items-baseline gap-3">
-            <span className="text-3xl font-bold text-amber-300 font-headline-md"><AnimatedNumber value={count("warning")} /></span>
-            <span className="text-xs text-slate-400">warning</span>
-            <span className="text-3xl font-bold text-red-300 font-headline-md"><AnimatedNumber value={count("critical")} /></span>
-            <span className="text-xs text-slate-400">critical</span>
-          </div>
-        </Kpi>
-        <Kpi icon={<Activity size={16} />} label="Detected by (live)">
-          <div className="grid grid-cols-3 gap-2 text-center">
-            {[["CUSUM", "CUSUM"], ["LSTM-AE", "LSTM"], ["CUSUM + LSTM-AE", "Both"]].map(([k, l]) => (
-              <div key={k} className="rounded-[8px] bg-slate-800/60 py-1.5">
-                <div className="text-lg font-bold text-slate-100 font-mono">{byDetector(k)}</div>
-                <div className="text-[10px] uppercase tracking-wider text-slate-500">{l}</div>
-              </div>
-            ))}
-          </div>
-        </Kpi>
-        <Kpi icon={<BrainCircuit size={16} />} label="LSTM-AE error (etch)">
-          {etch.map((m) => (
-            <div key={m.machine_id} className="mb-1.5 last:mb-0">
-              <div className="flex justify-between text-[11px] font-mono text-slate-400">
-                <span>{m.machine_id}</span>
-                <span className={m.lstm_score > tau ? "text-red-300" : "text-slate-300"}>{m.lstm_score.toFixed(2)} / τ {tau.toFixed(2)}</span>
-              </div>
-              <Meter value={m.lstm_score} max={tau * 2} mark={tau} color={m.lstm_score > tau ? "#F87171" : "#38BDF8"} />
-            </div>
-          ))}
-        </Kpi>
-        <Kpi icon={<Radio size={16} />} label="Telemetry stream">
-          <div className="flex items-center justify-between">
-            <div>
-              <div className="text-3xl font-bold text-slate-50 font-headline-md"><AnimatedNumber value={cursor} /></div>
-              <div className="text-xs text-slate-400">of {total.toLocaleString("en-IN")} SECOM records</div>
-            </div>
-            <div className="flex gap-1.5">
-              {ended ? (
-                <IconBtn onClick={replay} title="Replay from the start"><RotateCcw size={15} /></IconBtn>
-              ) : (
-                <IconBtn onClick={() => setRunning((r) => !r)} title={running ? "Pause" : "Resume"}>
-                  {running ? <Pause size={15} /> : <Play size={15} />}
-                </IconBtn>
-              )}
+    <div className="space-y-8 text-left">
+      {/* ================= 4 KPI METRIC CARDS ================= */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+        {/* Metric 1: Active Tools */}
+        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-[0_4px_20px_-4px_rgba(0,0,0,0.04)] relative overflow-hidden group hover:shadow-md hover:border-slate-300 transition-all duration-200">
+          <div className="h-1 absolute top-0 inset-x-0 bg-gradient-to-r from-slate-700 to-slate-900" />
+          <div className="flex items-start justify-between">
+            <span className="text-[11px] font-mono tracking-wider text-slate-500 font-semibold uppercase">
+              ACTIVE FAB TOOLS
+            </span>
+            <div className="w-8 h-8 rounded-xl bg-slate-100 flex items-center justify-center text-slate-700">
+              <span className="material-symbols-outlined text-[18px]">precision_manufacturing</span>
             </div>
           </div>
-          <div className="mt-2 flex items-center gap-1.5 text-[11px] font-mono text-slate-500">
-            <span className={`w-1.5 h-1.5 rounded-full ${running && !ended ? "bg-emerald-400 animate-pulse" : "bg-slate-600"}`} />
-            {ended ? "replay finished" : running ? "10 records / s" : "paused"}
+          <div className="mt-3 flex items-baseline gap-1.5 text-slate-900 font-headline-xl text-3xl md:text-4xl font-extrabold tracking-tight">
+            <AnimatedNumber value={machines.length} />
+            <span className="text-xs text-slate-400 font-mono font-normal">Chambers</span>
           </div>
-        </Kpi>
+          <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+            <span>Replay: <strong className="text-slate-900 font-mono font-bold">{cursor.toLocaleString()}</strong> / {totalRecords.toLocaleString()} records</span>
+            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-mono font-bold">
+              100% Online
+            </span>
+          </div>
+        </div>
+
+        {/* Metric 2: Healthy Tools */}
+        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-[0_4px_20px_-4px_rgba(0,0,0,0.04)] relative overflow-hidden group hover:shadow-md hover:border-emerald-200 transition-all duration-200">
+          <div className="h-1 absolute top-0 inset-x-0 bg-gradient-to-r from-emerald-500 to-teal-500" />
+          <div className="flex items-start justify-between">
+            <span className="text-[11px] font-mono tracking-wider text-slate-500 font-semibold uppercase">
+              HEALTHY STATUS
+            </span>
+            <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+              <span className="material-symbols-outlined text-[18px]">check_circle</span>
+            </div>
+          </div>
+          <div className="mt-3 flex items-baseline gap-1.5 text-emerald-600 font-headline-xl text-3xl md:text-4xl font-extrabold tracking-tight">
+            <AnimatedNumber value={healthyCount} />
+            <span className="text-xs text-slate-400 font-mono font-normal">/ {machines.length} Tools</span>
+          </div>
+          <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+            <span>Nominal Operations</span>
+            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-mono font-bold">
+              In-Spec
+            </span>
+          </div>
+        </div>
+
+        {/* Metric 3: Warning / Drift Stage */}
+        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-[0_4px_20px_-4px_rgba(0,0,0,0.04)] relative overflow-hidden group hover:shadow-md hover:border-amber-200 transition-all duration-200">
+          <div className="h-1 absolute top-0 inset-x-0 bg-gradient-to-r from-amber-400 to-orange-500" />
+          <div className="flex items-start justify-between">
+            <span className="text-[11px] font-mono tracking-wider text-slate-500 font-semibold uppercase">
+              WARNING DRIFT
+            </span>
+            <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
+              <span className="material-symbols-outlined text-[18px]">warning</span>
+            </div>
+          </div>
+          <div className="mt-3 flex items-baseline gap-1.5 text-amber-600 font-headline-xl text-3xl md:text-4xl font-extrabold tracking-tight">
+            <AnimatedNumber value={warningCount} />
+            <span className="text-xs text-slate-400 font-mono font-normal">Chambers</span>
+          </div>
+          <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+            <span>CUSUM Slack Exceeded</span>
+            <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-[11px] font-mono font-bold">
+              {warningCount > 0 ? "Watch Stage" : "Zero Drift"}
+            </span>
+          </div>
+        </div>
+
+        {/* Metric 4: Critical Anomaly */}
+        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-[0_4px_20px_-4px_rgba(0,0,0,0.04)] relative overflow-hidden group hover:shadow-md hover:border-rose-200 transition-all duration-200">
+          <div className="h-1 absolute top-0 inset-x-0 bg-gradient-to-r from-rose-500 to-red-600" />
+          <div className="flex items-start justify-between">
+            <span className="text-[11px] font-mono tracking-wider text-slate-500 font-semibold uppercase">
+              CRITICAL ANOMALIES
+            </span>
+            <div className="w-8 h-8 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center">
+              <span className="material-symbols-outlined text-[18px]">shield</span>
+            </div>
+          </div>
+          <div className="mt-3 flex items-baseline gap-1.5 text-rose-600 font-headline-xl text-3xl md:text-4xl font-extrabold tracking-tight">
+            <AnimatedNumber value={criticalCount} />
+            <span className="text-xs text-slate-400 font-mono font-normal">Chambers</span>
+          </div>
+          <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+            <span>Safety Guard Active</span>
+            <span className={`px-2 py-0.5 rounded-full border text-[11px] font-mono font-bold ${criticalCount > 0
+              ? "bg-rose-50 text-rose-700 border-rose-200"
+              : "bg-slate-50 text-slate-600 border-slate-200"
+              }`}>
+              {criticalCount > 0 ? "Action Required" : "Zero Critical"}
+            </span>
+          </div>
+        </div>
       </section>
 
-      {/* ── Production line ── */}
-      <Panel title="Production line" subtitle="Machines in fab order · click a machine to inspect it">
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
-          {LINE.map((stage, i) => (
-            <div key={stage} className="flex items-center gap-2 flex-1 min-w-[150px]">
-              <div className="flex-1 flex flex-col gap-2">
-                {(stage === "ETCH" ? ["ETCH-01", "ETCH-02"] : [stage]).map((id) => byId[id] && (
-                  <LineNode key={id} m={byId[id]} active={sel.machine_id === id} hist={history.current[id] ?? []}
-                    onClick={() => setSelected(id)} />
-                ))}
-              </div>
-              {i < LINE.length - 1 && <div className="flow-line w-8 shrink-0" />}
+      {/* ================= REAL MACHINE CARDS GRID ================= */}
+      <section className="space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="font-headline-md text-xl md:text-2xl font-bold text-slate-900 tracking-tight">
+                Cleanroom Machine State & Parameter Telemetry
+              </h2>
+              <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-xs font-mono font-semibold">
+                {machines.length} Units
+              </span>
             </div>
-          ))}
-        </div>
-      </Panel>
+            <p className="text-xs md:text-sm text-slate-500 mt-1">
+              Live physical sensor feeds, drift severity scores, and CUSUM threshold tracking.
+            </p>
+          </div>
 
-      {/* ── Selected machine + event feed ── */}
-      <section className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        <div className="xl:col-span-2">
-          <Panel
-            title={`${sel.machine_id} · ${sel.stage}`}
-            subtitle={sel.lstm_threshold ? "Adaptive CUSUM on every sensor + LSTM autoencoder on the etch window" : "Adaptive CUSUM on every sensor"}
-            right={<div className="flex items-center gap-2">
-              {sel.detected_by && <DetectorChip value={sel.detected_by} />}
-              <StatusBadge status={sel.health} />
-            </div>}>
-            <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
-              <div className="lg:col-span-3 space-y-3.5">
-                <div className="flex justify-between text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-                  <span>Sensor · value (z)</span><span>CUSUM statistic · warn 8 · critical 15</span>
-                </div>
-                {Object.keys(sel.cusum_scores).map((f) => {
-                  const s = sel.cusum_scores[f];
-                  const col = s > CRIT_H ? "#F87171" : s > WARN_H ? "#FBBF24" : "#34D399";
-                  return (
-                    <div key={f}>
-                      <div className="flex justify-between text-xs mb-1">
-                        <span className="font-mono text-slate-300">
-                          {f}{sel.root_causes?.[0] === f && <span className="ml-2 text-[10px] text-[#FF8C7A]">root cause</span>}
+          <div className="flex items-center gap-3">
+            {/* Stage filter pills */}
+            <div className="flex items-center p-1 rounded-xl bg-slate-100/90 border border-slate-200 text-xs font-mono">
+              {[
+                { id: "all", label: "All" },
+                { id: "etch", label: "Etch" },
+                { id: "dep", label: "Dep" },
+                { id: "litho", label: "Litho" },
+                { id: "cmp", label: "CMP" },
+              ].map(tab => (
+                <button
+                  key={tab.id}
+                  onClick={() => setSelectedFilter(tab.id)}
+                  className={`px-2.5 py-1 rounded-lg transition-all text-xs font-semibold ${selectedFilter === tab.id
+                    ? "bg-white text-slate-900 shadow-xs font-bold"
+                    : "text-slate-500 hover:text-slate-900"
+                    }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="hidden md:flex items-center gap-2 px-3 py-1 rounded-full bg-white border border-slate-200 text-xs font-mono text-slate-500 shadow-xs">
+              <span className="relative flex h-2 w-2">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+              </span>
+              <span>1000ms Loop</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {filteredMachines.map((machine) => {
+            const isCrit = machine.health === 'critical' || machine.health === 'interlocked';
+            const isWarn = machine.health === 'warning';
+            const gaugeColor = isCrit ? '#ef4444' : isWarn ? '#f59e0b' : '#10b981';
+            const borderAccent = isCrit ? 'from-rose-500 to-red-600' : isWarn ? 'from-amber-400 to-orange-500' : 'from-emerald-400 to-teal-500';
+            const isSelected = machine.machine_id === selectedMachineId;
+
+            return (
+              <div
+                key={machine.machine_id}
+                onClick={() => setSelectedMachineId(machine.machine_id)}
+                className={cn(
+                  "bg-white rounded-2xl p-5 border relative overflow-hidden flex flex-col justify-between transition-all duration-200 group cursor-pointer",
+                  isSelected
+                    ? "border-blue-500 ring-2 ring-blue-500/40 shadow-[0_0_24px_rgba(59,130,246,0.22)]"
+                    : "border-slate-200/80 shadow-[0_4px_20px_-4px_rgba(0,0,0,0.04)] hover:shadow-lg hover:border-slate-300"
+                )}
+              >
+                {/* Top Health Color Accent */}
+                <div className={`h-1 absolute top-0 inset-x-0 bg-gradient-to-r ${borderAccent}`} />
+
+                {/* Header */}
+                <div>
+                  <div className="flex items-start justify-between pb-3.5 border-b border-slate-100">
+                    <div>
+                      <div className="font-mono text-lg font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
+                        <span>{machine.machine_id}</span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 font-mono font-semibold">
+                          Chamber
                         </span>
-                        <span className="font-mono text-slate-400">z {(sel.parameters[f] ?? 0).toFixed(2)} · <span style={{ color: col }}>{s.toFixed(1)}</span></span>
                       </div>
-                      <Meter value={s} max={BAR_MAX} marks={[WARN_H, CRIT_H]} color={col} />
+                      <div className="text-xs font-medium text-slate-500 mt-0.5">
+                        {machine.stage}
+                      </div>
+                    </div>
+                    <StatusBadge status={machine.health} />
+                  </div>
+
+                  {/* Radial Gauge & Details */}
+                  <div className="flex items-center gap-5 my-5">
+                    <RadialGauge
+                      value={machine.drift_severity || 0}
+                      size={90}
+                      strokeWidth={7}
+                      color={gaugeColor}
+                    />
+                    <div className="flex-1 space-y-1.5 text-xs text-slate-600">
+                      <div className="font-bold text-slate-900 text-xs tracking-wide uppercase font-mono">
+                        Telemetry State
+                      </div>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-400 font-mono">Pattern:</span>
+                        <span className={`font-semibold capitalize px-2 py-0.5 rounded text-[11px] ${machine.drift_pattern && machine.drift_pattern !== 'None'
+                          ? "bg-amber-50 text-amber-700 border border-amber-200"
+                          : "bg-slate-100 text-slate-600"
+                          }`}>
+                          {machine.drift_pattern || "None"}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-400 font-mono">Severity:</span>
+                        <span className="font-mono font-bold" style={{ color: gaugeColor }}>
+                          {((machine.drift_severity || 0) * 100).toFixed(0)}%
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-400 font-mono">Processed:</span>
+                        <strong className="text-slate-900 font-mono font-bold">
+                          <AnimatedNumber value={Math.round(machine.records_processed || 0)} />
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Parameters Grid */}
+                <div className="pt-4 border-t border-slate-100">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[10px] font-mono font-bold tracking-wider text-slate-400 uppercase">
+                      Physical Sensor Feeds
+                    </span>
+                    <span className="text-[10px] font-mono text-emerald-600 font-semibold flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span> Live
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {Object.entries(machine.parameters || {}).slice(0, 4).map(([key, value]) => {
+                      const formattedName = key
+                        .replace(/_/g, ' ')
+                        .replace(/\b\w/g, l => l.toUpperCase());
+
+                      return (
+                        <div
+                          key={key}
+                          className="p-2.5 rounded-xl bg-slate-50/80 border border-slate-200/70 hover:bg-slate-100/80 transition-colors"
+                        >
+                          <div className="text-[10px] font-mono text-slate-500 truncate font-medium" title={formattedName}>
+                            {formattedName}
+                          </div>
+                          <div className="font-mono text-xs font-bold text-slate-900 mt-1 flex items-baseline justify-between">
+                            <AnimatedNumber
+                              value={value as number}
+                              formatFn={(v) => v.toFixed(3)}
+                            />
+                            <span className="text-[9px] text-slate-400 font-normal">val</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* ================= SELECTED MACHINE DETAIL PANEL ================= */}
+      {selectedMachine && (
+        <section className="bg-white rounded-2xl p-6 border border-slate-200/80 shadow-[0_4px_20px_-4px_rgba(0,0,0,0.04)] relative overflow-hidden space-y-6">
+          {/* Top Health Color Accent */}
+          <div className={`h-1 absolute top-0 inset-x-0 bg-gradient-to-r ${selectedBorderAccent}`} />
+
+          {/* Header: machine name + subtitle with status pill on the right */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-slate-100 gap-3">
+            <div>
+              <div className="flex items-center gap-2.5">
+                <h3 className="font-mono text-xl md:text-2xl font-black text-slate-900 tracking-tight">
+                  {selectedMachine.machine_id}
+                </h3>
+                <span className="text-xs font-mono font-semibold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200">
+                  {selectedMachine.stage}
+                </span>
+              </div>
+              <div className="text-xs md:text-sm font-medium text-slate-500 font-mono mt-0.5">
+                {selectedMachine.machine_id} · {selectedMachine.stage}
+              </div>
+            </div>
+            <StatusBadge status={selectedMachine.health} />
+          </div>
+
+          {/* 2-Column Grid */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            {/* Left column: per-sensor rows + LSTM-AE error bar */}
+            <div className="lg:col-span-6 flex flex-col justify-between space-y-4">
+              <div>
+                <div className="flex items-center justify-between mb-2.5">
+                  <span className="text-[11px] font-mono font-bold tracking-wider text-slate-500 uppercase">
+                    Channel Telemetry & CUSUM Statistics
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-400">
+                    Warning: 8 · Critical: 15
+                  </span>
+                </div>
+
+                <div className="space-y-2.5">
+                  {selectedParamKeys.map((key) => {
+                    const val = selectedMachine.parameters?.[key];
+                    const zScore = typeof val === "number" ? val : 0;
+                    const cusumVal = selectedMachine.cusum_scores?.[key] !== undefined
+                      ? Number(selectedMachine.cusum_scores[key])
+                      : 0;
+                    const formattedName = key
+                      .replace(/_/g, " ")
+                      .replace(/\b\w/g, (l) => l.toUpperCase());
+
+                    return (
+                      <div
+                        key={key}
+                        className="flex items-center justify-between p-3 rounded-xl bg-slate-50/80 border border-slate-200/70 hover:bg-slate-100/70 transition-colors gap-3"
+                      >
+                        <div className="w-1/3 min-w-[110px]">
+                          <span className="text-xs font-mono font-bold text-slate-800 truncate block" title={formattedName}>
+                            {formattedName}
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-400">Sensor Channel</span>
+                        </div>
+
+                        <div className="flex-1 max-w-[140px] flex flex-col gap-1">
+                          <div className="w-full h-2 bg-slate-200/70 rounded-full overflow-hidden">
+                            <div
+                              className={cn(
+                                "h-full rounded-full transition-all duration-300",
+                                cusumVal >= 15 ? "bg-rose-500" : cusumVal >= 8 ? "bg-amber-500" : "bg-emerald-500"
+                              )}
+                              style={{ width: `${Math.min(100, Math.max(4, (cusumVal / 15) * 100))}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="text-right">
+                          <div className="font-mono text-xs font-bold text-slate-700">
+                            z = <span className={Math.abs(zScore) >= 2 ? "text-rose-600 font-extrabold" : "text-slate-900"}>
+                              {zScore >= 0 ? `+${zScore.toFixed(2)}` : zScore.toFixed(2)}
+                            </span>
+                          </div>
+                          <div className="text-[10px] font-mono text-slate-400 font-medium">
+                            {cusumVal.toFixed(1)} / 15
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Below the sensor rows: LSTM-AE reconstruction error bar (etch tools only) */}
+              {(() => {
+                const { lstmError: e, tau99: tau } = selectedLstmStats;
+                const isEtch = selectedMachine.machine_id?.startsWith("ETCH");
+                if (e === null || tau === null) {
+                  return (
+                    <div className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/70 text-xs font-mono text-slate-500 flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-[16px] text-slate-400">query_stats</span>
+                      {isEtch
+                        ? "LSTM-AE warming up: needs 30 etch records before the first score."
+                        : "LSTM-AE runs on the etch tools (ETCH-01/02) only; this tool is monitored by CUSUM."}
                     </div>
                   );
-                })}
-                {sel.lstm_threshold > 0 && (
-                  <div className="pt-2 border-t border-slate-800">
-                    <div className="flex justify-between text-xs mb-1">
-                      <span className="font-mono text-slate-300">LSTM-AE reconstruction error (30-record window)</span>
-                      <span className="font-mono" style={{ color: sel.lstm_score > sel.lstm_threshold ? "#F87171" : "#38BDF8" }}>
-                        {sel.lstm_score.toFixed(3)} / τ₉₉ {sel.lstm_threshold.toFixed(2)}
+                }
+                const breached = e > tau;
+                return (
+                  <div className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/70 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+                      <span className="font-mono font-semibold text-slate-700 flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[16px] text-slate-400">query_stats</span>
+                        LSTM-AE reconstruction error (30-record etch window)
+                      </span>
+                      <span className="font-mono font-bold text-xs">
+                        <span className={breached ? "text-rose-600 font-extrabold" : "text-emerald-600"}>{e.toFixed(2)}</span>
+                        {" "}/{" "}
+                        <span className="text-slate-500">{tau.toFixed(2)}</span>
                       </span>
                     </div>
-                    <Meter value={sel.lstm_score} max={sel.lstm_threshold * 2} mark={sel.lstm_threshold}
-                      color={sel.lstm_score > sel.lstm_threshold ? "#F87171" : "#38BDF8"} />
+                    <div className="w-full h-3 bg-slate-200/80 rounded-full overflow-hidden p-0.5 border border-slate-200">
+                      <div
+                        className={cn("h-full rounded-full transition-all duration-300", breached ? "bg-rose-500" : "bg-emerald-500")}
+                        style={{ width: `${Math.min(100, Math.max(4, (e / (2 * tau)) * 100))}%` }}
+                      />
+                    </div>
+                    <div className="flex justify-between items-center text-[10px] font-mono text-slate-400">
+                      <span>0.00</span>
+                      <span className={cn("font-medium", breached ? "text-rose-600 font-bold" : "text-slate-500")}>
+                        Threshold τ₉₉: {tau.toFixed(2)} {breached ? "· Breached" : "· In-Spec"}
+                      </span>
+                      <span>{(2 * tau).toFixed(2)}</span>
+                    </div>
                   </div>
-                )}
-              </div>
-              <div className="lg:col-span-2 flex flex-col">
-                <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mb-1">Hybrid score · last {HISTORY} s</div>
-                <div className="flex-1 min-h-[170px] rounded-[12px] bg-slate-900/50 border border-slate-800 p-2">
+                );
+              })()}
+            </div>
+
+            {/* Right column: Hybrid Score line chart + Bottom-right 3 stat tiles */}
+            <div className="lg:col-span-6 flex flex-col justify-between space-y-4">
+              {/* Line Chart */}
+              <div className="p-4 rounded-xl bg-slate-50/80 border border-slate-200/70 flex-1 flex flex-col justify-between">
+                <div className="flex items-center justify-between mb-2">
+                  <div>
+                    <h4 className="font-mono text-xs md:text-sm font-bold text-slate-900 tracking-tight">
+                      Hybrid Score (last 90 s)
+                    </h4>
+                    <p className="text-[10px] font-mono text-slate-500 mt-0.5">
+                      S_hybrid = max(S_cusum, 15·e/τ₉₉ when e &gt; τ₉₉)
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2.5 text-[10px] font-mono font-semibold">
+                    <span className="flex items-center gap-1 text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200/60">
+                      <span className="w-2 h-0.5 bg-amber-500 inline-block"></span> 8 Warn
+                    </span>
+                    <span className="flex items-center gap-1 text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200/60">
+                      <span className="w-2 h-0.5 bg-rose-500 inline-block"></span> 15 Crit
+                    </span>
+                  </div>
+                </div>
+
+                {/* Explicit Axis Representation Legend */}
+                <div className="flex flex-wrap items-center justify-between text-[11px] font-mono text-slate-500 mb-2.5 px-0.5 gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-semibold text-slate-700">Y-Axis:</span>
+                    <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded border border-slate-200 font-medium">
+                      Hybrid Anomaly Score (S_hybrid, 0–20)
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-semibold text-slate-700">X-Axis:</span>
+                    <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded border border-slate-200 font-medium">
+                      Time Elapsed (-90s to 0s Now)
+                    </span>
+                  </div>
+                </div>
+
+                <div className="w-full h-48 sm:h-52">
                   <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={history.current[sel.machine_id] ?? []} margin={{ top: 6, right: 6, left: -18, bottom: 0 }}>
-                      <defs>
-                        <linearGradient id="hs" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#FF8C7A" stopOpacity={0.45} />
-                          <stop offset="100%" stopColor="#FF8C7A" stopOpacity={0} />
-                        </linearGradient>
-                      </defs>
-                      <YAxis domain={[0, (max: number) => Math.max(20, Math.ceil(max))]} tick={{ fill: "#64748B", fontSize: 10 }} axisLine={false} tickLine={false} />
-                      <ReferenceLine y={WARN_H} stroke="#FBBF24" strokeDasharray="4 4" strokeOpacity={0.6} />
-                      <ReferenceLine y={CRIT_H} stroke="#F87171" strokeDasharray="4 4" strokeOpacity={0.6} />
-                      <Tooltip contentStyle={{ background: "#0F172A", border: "1px solid #1E293B", borderRadius: 8, fontSize: 12 }}
-                        labelFormatter={() => ""} formatter={(v: any) => [Number(v).toFixed(2), "hybrid"]} />
-                      <Area type="monotone" dataKey="v" stroke="#FF8C7A" strokeWidth={2} fill="url(#hs)" isAnimationActive={false} />
-                    </AreaChart>
+                    <LineChart data={chartData} margin={{ top: 10, right: 15, left: 10, bottom: 20 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                      <XAxis
+                        dataKey="time"
+                        axisLine={false}
+                        tickLine={false}
+                        tick={{ fill: "#94a3b8", fontSize: 10, fontFamily: "monospace" }}
+                        minTickGap={25}
+                        dy={5}
+                        label={{ value: "Time Elapsed (seconds ago)", position: "insideBottom", offset: -12, fill: "#64748b", fontSize: 10, fontFamily: "monospace" }}
+                      />
+                      <YAxis
+                        axisLine={false}
+                        tickLine={false}
+                        tick={{ fill: "#94a3b8", fontSize: 10, fontFamily: "monospace" }}
+                        domain={[0, (dataMax: number) => Math.max(18, Math.ceil((dataMax || 0) + 2))]}
+                        label={{ value: "S_hybrid Score", angle: -90, position: "insideLeft", offset: 0, fill: "#64748b", fontSize: 10, fontFamily: "monospace" }}
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: "#ffffff",
+                          border: "1px solid #e2e8f0",
+                          borderRadius: "0.5rem",
+                          boxShadow: "0 4px 12px rgba(0,0,0,0.06)",
+                          fontFamily: "monospace",
+                          fontSize: "11px",
+                          padding: "6px 10px",
+                        }}
+                        formatter={(val: any) => [`${Number(val).toFixed(2)}`, "Hybrid Score"]}
+                        labelFormatter={(label) => `Time: ${label}`}
+                      />
+                      <ReferenceLine
+                        y={8}
+                        stroke="#f59e0b"
+                        strokeDasharray="4 4"
+                        strokeWidth={1.5}
+                        label={{ value: "Warning (8)", fill: "#d97706", fontSize: 10, position: "insideTopLeft", fontFamily: "monospace" }}
+                      />
+                      <ReferenceLine
+                        y={15}
+                        stroke="#ef4444"
+                        strokeDasharray="4 4"
+                        strokeWidth={1.5}
+                        label={{ value: "Critical (15)", fill: "#dc2626", fontSize: 10, position: "insideTopLeft", fontFamily: "monospace" }}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="score"
+                        stroke="#2563eb"
+                        strokeWidth={2}
+                        dot={false}
+                        isAnimationActive={false}
+                      />
+                    </LineChart>
                   </ResponsiveContainer>
                 </div>
-                <div className="grid grid-cols-3 gap-2 mt-3 text-center">
-                  <Stat label="Severity" value={`${Math.round((sel.drift_severity || 0) * 100)}%`} />
-                  <Stat label="Hybrid" value={sel.hybrid_score.toFixed(1)} />
-                  <Stat label="Records" value={sel.records_processed.toLocaleString("en-IN")} />
+              </div>
+
+              {/* Bottom-right: three small stat tiles */}
+              <div className="grid grid-cols-3 gap-3">
+                <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-200/70">
+                  <span className="text-[10px] font-mono uppercase text-slate-400 font-semibold block truncate">
+                    Severity (%)
+                  </span>
+                  <div className="font-mono text-base sm:text-lg font-bold text-slate-900 mt-1">
+                    {((selectedMachine.drift_severity || 0) * 100).toFixed(0)}%
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-400 mt-0.5 truncate">
+                    σ_drift
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-200/70">
+                  <span className="text-[10px] font-mono uppercase text-slate-400 font-semibold block truncate">
+                    Hybrid Score
+                  </span>
+                  <div className="font-mono text-base sm:text-lg font-bold text-slate-900 mt-1">
+                    <AnimatedNumber value={selectedLstmStats.sHybrid} formatFn={(v) => v.toFixed(2)} />
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-400 mt-0.5 truncate">
+                    Current S_hybrid
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-200/70">
+                  <span className="text-[10px] font-mono uppercase text-slate-400 font-semibold block truncate">
+                    Detected by
+                  </span>
+                  <div className="font-mono text-sm sm:text-base font-bold text-slate-900 mt-1 truncate">
+                    {selectedMachine.detected_by || "—"}
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-400 mt-0.5 truncate">
+                    {selectedMachine.detected_by ? "engine that fired" : "no active alarm"}
+                  </div>
                 </div>
               </div>
             </div>
-          </Panel>
-        </div>
-
-        <Panel title="Live drift events" subtitle={`${events.length} logged · newest first`}>
-          <div className="space-y-2 max-h-[372px] overflow-y-auto pr-1">
-            {events.length === 0 && <div className="text-sm text-slate-500 py-8 text-center">No drift events yet</div>}
-            {events.slice(0, 20).map((e) => (
-              <button key={e.id + e.index} onClick={() => setSelected(e.machine_id)}
-                className="w-full text-left rounded-[8px] border border-slate-800 bg-slate-900/40 hover:bg-slate-800/50 px-3 py-2 transition-colors">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-200">{e.machine_id}</span>
-                  <span className="text-[10px] font-mono text-slate-500">{e.time}</span>
-                </div>
-                <div className="flex items-center justify-between mt-1 gap-2">
-                  <span className="text-[11px] font-mono text-slate-400 truncate">{e.root_cause}</span>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <DetectorChip value={e.detected_by || "CUSUM"} small />
-                    <StatusBadge status={e.severity} className="text-[9px] px-1.5" />
-                  </div>
-                </div>
-              </button>
-            ))}
           </div>
-        </Panel>
-      </section>
+        </section>
+      )}
     </div>
-  );
-}
-
-/* ── small building blocks ── */
-
-function Panel({ title, subtitle, right, children }: { title: string; subtitle?: string; right?: any; children: any }) {
-  return (
-    <div className="rounded-[16px] border border-slate-800 bg-[#0F1729] p-5 shadow-[0_10px_30px_-12px_rgba(0,0,0,0.6)]">
-      <div className="flex items-start justify-between gap-3 mb-4">
-        <div>
-          <h2 className="text-[15px] font-semibold text-slate-100 font-headline-md">{title}</h2>
-          {subtitle && <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>}
-        </div>
-        {right}
-      </div>
-      {children}
-    </div>
-  );
-}
-
-function Kpi({ icon, label, children }: { icon: any; label: string; children: any }) {
-  return (
-    <div className="rounded-[16px] border border-slate-800 bg-[#0F1729] p-4">
-      <div className="flex items-center gap-2 text-[11px] uppercase tracking-wider font-semibold text-slate-400 mb-3">
-        <span className="text-[#FF8C7A]">{icon}</span>{label}
-      </div>
-      {children}
-    </div>
-  );
-}
-
-function Meter({ value, max, color, mark, marks }: { value: number; max: number; color: string; mark?: number; marks?: number[] }) {
-  const pct = (x: number) => `${Math.min(100, Math.max(0, (x / max) * 100))}%`;
-  return (
-    <div className="relative h-2 rounded-full bg-slate-800">
-      <div className="absolute inset-y-0 left-0 rounded-full transition-all duration-700" style={{ width: pct(value), background: color, boxShadow: `0 0 10px ${color}66` }} />
-      {[...(marks ?? []), ...(mark != null ? [mark] : [])].map((m) => (
-        <div key={m} className="absolute -top-0.5 -bottom-0.5 w-px bg-slate-400/70" style={{ left: pct(m) }} />
-      ))}
-    </div>
-  );
-}
-
-function LineNode({ m, active, hist, onClick }: { m: Machine; active: boolean; hist: { t: number; v: number }[]; onClick: () => void }) {
-  const c = HEALTH[m.health] ?? HEALTH.healthy;
-  return (
-    <button onClick={onClick}
-      className={`relative w-full rounded-[12px] border px-3 py-2.5 text-left transition-all ${active ? "border-[#FF8C7A]/70 bg-slate-800/70" : "border-slate-800 bg-slate-900/50 hover:border-slate-600"}`}
-      style={{ boxShadow: m.health !== "healthy" ? `0 0 0 1px ${c.ring}55, 0 0 22px ${c.glow}` : undefined }}>
-      <div className="flex items-center justify-between">
-        <span className="flex items-center gap-2">
-          <span className={`w-2 h-2 rounded-full ${m.health !== "healthy" ? "animate-pulse" : ""}`} style={{ background: c.ring }} />
-          <span className="text-[13px] font-semibold text-slate-100">{m.machine_id}</span>
-        </span>
-        <span className="text-[10px] font-mono text-slate-500">{Math.round((m.drift_severity || 0) * 100)}%</span>
-      </div>
-      <div className="h-7 mt-1.5 -mx-1">
-        <ResponsiveContainer width="100%" height="100%">
-          <AreaChart data={hist} margin={{ top: 2, right: 0, left: 0, bottom: 0 }}>
-            <YAxis hide domain={[0, 20]} />
-            <Area type="monotone" dataKey="v" stroke={c.ring} strokeWidth={1.5} fill={c.ring} fillOpacity={0.12} isAnimationActive={false} />
-          </AreaChart>
-        </ResponsiveContainer>
-      </div>
-      <div className="text-[10px] text-slate-500 truncate">{m.detected_by ? `by ${m.detected_by}` : m.stage}</div>
-    </button>
-  );
-}
-
-function DetectorChip({ value, small }: { value: string; small?: boolean }) {
-  const parts = value.split(" + ");
-  return (
-    <span className="inline-flex gap-1">
-      {parts.map((p) => (
-        <span key={p} className={`rounded-md font-mono font-semibold ring-1 ring-inset ${small ? "text-[9px] px-1.5 py-px" : "text-[10px] px-2 py-0.5"} ${
-          p === "LSTM-AE" ? "bg-sky-500/10 text-sky-300 ring-sky-400/30" : "bg-violet-500/10 text-violet-300 ring-violet-400/30"}`}>
-          {p}
-        </span>
-      ))}
-    </span>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-[8px] bg-slate-800/50 py-2">
-      <div className="text-sm font-bold text-slate-100 font-mono">{value}</div>
-      <div className="text-[10px] uppercase tracking-wider text-slate-500">{label}</div>
-    </div>
-  );
-}
-
-function IconBtn({ onClick, title, children }: { onClick: () => void; title: string; children: any }) {
-  return (
-    <button onClick={onClick} title={title}
-      className="w-8 h-8 rounded-[8px] border border-slate-700 bg-slate-800/60 text-slate-200 hover:bg-slate-700 flex items-center justify-center transition-colors">
-      {children}
-    </button>
   );
 }

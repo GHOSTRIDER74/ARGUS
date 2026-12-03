@@ -108,7 +108,6 @@ def health_check():
         "uptime_seconds": round(uptime, 2),
         "stream_cursor": streamer.cursor_position,
         "total_records": streamer.total_records,
-        "latency_ms": round(np.random.uniform(5, 25), 1),  # simulated
         "queue_depth": max(0, streamer.total_records - streamer.cursor_position),
         "modules": {
             "ingestion": "online",

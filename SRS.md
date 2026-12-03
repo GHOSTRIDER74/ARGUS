@@ -191,12 +191,12 @@ ARGUS demonstrates an end-to-end monitoring system for this problem:
 - The 21 routes are listed in §5.1.
 
 ### 3.8 Module 8: Dashboard (`src/8.dashboard/`)
-- **Shell:** dark theme, sidebar navigation, and a live API status with the measured round-trip time and replay progress.
+- **Shell:** sidebar navigation with the API status and measured round-trip time (RTT).
 - **Pages:**
 
 | Page | Content |
 | :--- | :--- |
-| Digital Twin | KPI strip (fleet health, active alerts, detections by detector, LSTM error vs τ, stream position with pause/replay); production line in fab order with sparklines; selected-tool panel with per-sensor CUSUM meters (marks at 8 and 15), LSTM meter (mark at τ) and hybrid-score chart; live event feed tagged by detector. |
+| Digital Twin | KPI cards (tools, healthy, warning, critical, replay position); one card per tool with health, severity gauge and live sensor values; selected-tool panel with per-sensor z-score and CUSUM bars (warning 8, critical 15), the LSTM-AE error vs τ₉₉ for the etch tools, the hybrid-score chart, and the engine that fired. |
 | Facility View 3D | Three.js model of the fab with tool health. |
 | Drift & Diagnosis | Event triage table, root cause, detected-by, sensor time series, measured benchmark panel. |
 | Impact & Financial | Cost breakdown and rolling impact chart (INR). |
@@ -309,7 +309,7 @@ $$\text{Loss} = C_{scrap}+C_{energy}+C_{down}, \qquad \text{Range} = [0.85\,\tex
 | **FR-13** | The impact module shall compute scrap, energy and downtime cost with an 85–125% range. |
 | **FR-14** | The simulation module shall generate gradual, sudden and cyclical drift on request. |
 | **FR-15** | The benchmark shall report measured F1, detection latency and false-alarm rate for each detector. |
-| **FR-16** | The dashboard shall ingest 10 records/s while running, and allow pause and replay. |
+| **FR-16** | The dashboard shall ingest 10 records/s while open; `POST /api/telemetry/reset` restarts the replay. |
 | **FR-17** | The dashboard shall show, per tool, the health, CUSUM per sensor, LSTM error vs τ (etch tools) and detecting method. |
 | **FR-18** | The dashboard shall be reachable from another device on the same network through a single port. |
 

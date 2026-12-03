@@ -1,19 +1,40 @@
 import { cn } from "../lib/utils";
 
-const STYLES: Record<string, { badge: string; dot: string }> = {
-  healthy:  { badge: "bg-emerald-500/10 text-emerald-300 ring-emerald-400/25", dot: "bg-emerald-400" },
-  warning:  { badge: "bg-amber-400/10 text-amber-300 ring-amber-400/30", dot: "bg-amber-400" },
-  critical: { badge: "bg-red-500/10 text-red-300 ring-red-400/35", dot: "bg-red-400 animate-pulse" },
-  info:     { badge: "bg-sky-500/10 text-sky-300 ring-sky-400/25", dot: "bg-sky-400" },
-  offline:  { badge: "bg-slate-500/10 text-slate-400 ring-slate-500/25", dot: "bg-slate-500" },
-};
+type Status = "healthy" | "warning" | "critical" | "info" | "offline";
 
-export function StatusBadge({ status, className }: { status: string; className?: string }) {
-  const s = STYLES[(status || "offline").toLowerCase()] ?? STYLES.offline;
+interface StatusBadgeProps {
+  status: Status | string;
+  className?: string;
+}
+
+export function StatusBadge({ status, className }: StatusBadgeProps) {
+  const normStatus = (status || "offline").toLowerCase();
+  
+  let badgeStyle = "bg-emerald-50 text-emerald-700 border-emerald-200/80 ring-1 ring-emerald-500/10";
+  let dotStyle = "bg-emerald-500";
+  let hasPing = false;
+
+  if (normStatus === "critical" || normStatus === "interlocked") {
+    badgeStyle = "bg-rose-50 text-rose-700 border-rose-200/80 ring-1 ring-rose-500/10";
+    dotStyle = "bg-rose-500";
+    hasPing = true;
+  } else if (normStatus === "warning") {
+    badgeStyle = "bg-amber-50 text-amber-700 border-amber-200/80 ring-1 ring-amber-500/10";
+    dotStyle = "bg-amber-500";
+  } else if (normStatus === "offline") {
+    badgeStyle = "bg-slate-100 text-slate-600 border-slate-200";
+    dotStyle = "bg-slate-400";
+  }
+
   return (
-    <span className={cn("inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold uppercase tracking-wide ring-1 ring-inset", s.badge, className)}>
-      <span className={cn("w-1.5 h-1.5 rounded-full", s.dot)} />
-      {status}
+    <span className={cn("px-2.5 py-0.5 rounded-full font-mono text-[11px] inline-flex items-center gap-1.5 border capitalize font-semibold shadow-2xs", badgeStyle, className)}>
+      <span className="relative flex h-2 w-2">
+        {hasPing && (
+          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
+        )}
+        <span className={cn("relative inline-flex rounded-full h-2 w-2", dotStyle)} />
+      </span>
+      {normStatus === "interlocked" ? "Interlocked" : status}
     </span>
   );
 }
