@@ -13,21 +13,22 @@ data_dir = script_dir.parent / "data" / "raw"
 # Read the 590 feature columns
 df_features = pd.read_csv(data_dir / "secom.data", sep=" ", header=None)
 
-# Read the labels file. Because the timestamp has a space ("19/07/2008 11:55:00"), 
-# pandas splits it into three columns: Label, Date, and Time.
-df_labels = pd.read_csv(data_dir / "secom_labels.data", sep=" ", header=None, 
-                        names=['Pass/Fail', 'Date', 'TimeStr'])
+# Read the labels file: a -1/+1 label and a time stamp stored as ONE quoted field,
+# e.g.  -1 "19/07/2008 11:55:00"  (the quotes keep date and time together).
+df_labels = pd.read_csv(data_dir / "secom_labels.data", sep=" ", header=None,
+                        names=['Pass/Fail', 'TimeStr'], quotechar='"')
 
-# 2. Time Handling & Recombining
-# Recombine the date and time strings into a single datetime column
-df_labels['Time'] = pd.to_datetime(df_labels['Date'] + ' ' + df_labels['TimeStr'], format="%d/%m/%Y %H:%M:%S")
-df_labels.drop(columns=['Date', 'TimeStr'], inplace=True)
+# 2. Time Handling: parse day/month/year and fail loudly if any stamp is unreadable
+df_labels['Time'] = pd.to_datetime(df_labels['TimeStr'], format="%d/%m/%Y %H:%M:%S")
+df_labels.drop(columns=['TimeStr'], inplace=True)
+assert df_labels['Time'].notna().all(), "unparsed SECOM time stamps"
 
 # Merge features and labels into a single DataFrame
 df = pd.concat([df_features, df_labels], axis=1)
 
-# Sort chronologically
-df = df.sort_values(by='Time').reset_index(drop=True)
+# Sort chronologically. SECOM is already in time order (no inversions, 33 repeated
+# stamps); a stable sort keeps the original row order for repeated stamps.
+df = df.sort_values(by='Time', kind='stable').reset_index(drop=True)
 
 # 3. Feature Selection
 # Drop sensors with > 50% missing values
@@ -64,6 +65,21 @@ schema_mapping = {
     remaining_sensors[18]: 'rinse_flow',
     remaining_sensors[19]: 'particle_count',
 }
+# Save the surrogate channel map (SECOM feature index -> channel -> workcell), with raw
+# statistics computed before imputation, so every channel can be located in secom.data.
+WORKCELLS = ['ETCH-01/02'] * 4 + ['DEP-01'] * 4 + ['CMP-01'] * 4 + ['LITHO-01'] * 4 + ['CLEAN-01'] * 4
+channel_map = pd.DataFrame({
+    'channel': [f'C{i + 1}' for i in range(20)],
+    'secom_feature': [int(c) + 1 for c in remaining_sensors[:20]],   # 1-based column in secom.data
+    'surrogate_label': [schema_mapping[c] for c in remaining_sensors[:20]],
+    'workcell': WORKCELLS,
+    'raw_mean': [round(float(df_features[c].mean()), 4) for c in remaining_sensors[:20]],
+    'raw_std': [round(float(df_features[c].std()), 4) for c in remaining_sensors[:20]],
+})
+map_path = script_dir.parent / "secom_surrogate_channel_map.csv"
+channel_map.to_csv(map_path, index=False)
+print(f"Surrogate channel map saved to: {map_path}")
+
 df.rename(columns=schema_mapping, inplace=True)
 
 # ---------------- ADD THESE TWO LINES ----------------

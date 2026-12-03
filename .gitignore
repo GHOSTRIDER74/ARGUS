@@ -35,6 +35,8 @@ data/
 # ...but the dashboard's npm manifests are code, not data
 !src/8.dashboard/package.json
 !src/8.dashboard/package-lock.json
+# surrogate channel map cited by the paper
+!secom_surrogate_channel_map.csv
 
 # Model checkpoints & outputs
 models/
