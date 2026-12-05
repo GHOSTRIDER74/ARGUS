@@ -12,7 +12,7 @@ ARGUS replays the public UCI **SECOM** dataset as a telemetry stream into a soft
 
 **It isn't. We assigned it.**
 
-SECOM [1] is anonymised. The UCI page gives the number of features, the pass/fail labels and time stamps. It gives **no sensor names and no process step or tool for any column**, and we know of no public source that does. So the process-step structure in ARGUS is imposed on the data, not recovered from it.
+SECOM [1] is anonymised. The UCI page gives the number of features, the pass/fail labels and time stamps. It gives **no sensor names and no process step or tool for any column**, and we know of no public source that does. So the process-step structure in ARGUS is imposed on the data, not recovered from it. Public fab datasets such as SECOM are released without sensor semantics, so the surrogate labels are an explicit modelling choice.
 
 The rule is fixed and the code is in [`EDA/preprocessing.py`](EDA/preprocessing.py):
 
@@ -23,6 +23,8 @@ The rule is fixed and the code is in [`EDA/preprocessing.py`](EDA/preprocessing.
 5. Name them in blocks of four: etch, deposition, CMP, lithography, wet clean.
 
 Only 20 of 446 features are used by the twin. That is a modelling choice (four channels for each of five station types). It does not mean the other 426 are uninformative.
+
+Only 20 of the 446 retained features are used by the twin. This is a modelling choice, not a claim that the other features are uninformative.
 
 **The labels are names for software channels. They carry no physical meaning.** Several channels have values that couldn't be real for the quantity they are named after (for example `pad_pressure` and `slurry_flow` are centred on zero, `particle_count` is entirely negative), and the four etch channels are almost uncorrelated, which a real etcher would not be. Detection results depend only on the numbers in SECOM features 1–4. Anything that depends on what a channel *means* (the energy, carbon and cost numbers, the SHAP "root cause") is an illustration of the calculation, not a measurement.
 
