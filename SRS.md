@@ -73,13 +73,13 @@ ARGUS demonstrates an end-to-end monitoring system for this problem:
 - Lundberg, S. M., Lee, S.-I. (2017), *A Unified Approach to Interpreting Model Predictions*, NeurIPS.
 
 ### 1.5 Document Overview
-- §2 describes the product and its environment.
-- §3 specifies each module.
+- §2 describes the product, its pipeline, the modelled fab tools, the users and the constraints.
+- §3 specifies each of the eight modules.
 - §4 gives the algorithms and equations.
 - §5 lists the interface, functional and non-functional requirements.
-- §6 is the data dictionary.
+- §6 is the data dictionary and feature schema, including the surrogate channel names.
 - §7 describes how the requirements are verified.
-- §8 is a viva preparation guide.
+- §8 is a viva Q&A guide for project evaluation.
 
 ---
 
@@ -213,56 +213,86 @@ Channel names are surrogate labels assigned to SECOM feature columns. They carry
 ### 4.1 Adaptive CUSUM (live twin)
 Inputs are already standardised, so the target is μ₀ = 0. For each channel:
 
-$$d_t = |x_t - \mu_0|$$
+```
+d_t = |x_t − μ₀|
 
-$$\lambda_t = \begin{cases} 0.75 & d_t < k \\ 0.95 & d_t \ge k \end{cases}$$
+λ_t = 0.75   if d_t < k
+      0.95   if d_t ≥ k
 
-$$S_0 = 0, \qquad S_t = \max\left(0,\; \lambda_t S_{t-1} + d_t - k\right)$$
+S_0 = 0,    S_t = max(0, λ_t · S_(t−1) + d_t − k)
+```
 
-with allowance $k = 1.2$.
-- A **limit violation** is counted when $|x_t| > 2$.
-- The tool-level statistic is $S^{\max}_t = \max_j S_{t,j}$ over the tool's channels.
+with allowance `k = 1.2`.
+- A **limit violation** is counted when `|x_t| > 2`.
+- The tool-level statistic is `S_max_t = max over j of S_(t,j)`, taken over the tool's channels.
 
 ### 4.2 LSTM Autoencoder (live, etch tools)
-1. **Input:** a window $X \in \mathbb{R}^{W\times F}$ with $W = 30$ and $F = 4$ (`rf_power`, `etch_rate`, `chamber_pressure`, `etchant_gas_flow`).
-2. **Encoder:** an LSTM (hidden size 32). Its final hidden state is repeated $W$ times.
-3. **Decoder:** an LSTM mapping the repeated hidden state back to the 4 channels, giving $\hat X$.
-4. **Training:** MSE on normal windows only, using Adam (learning rate $10^{-3}$), batch size 64, 20 epochs.
-5. **Score:** $e_t = \frac{1}{WF}\sum_{i,j}(X_{ij}-\hat X_{ij})^2$. The per-feature errors give the LSTM root cause.
-6. **Threshold:** $\tau_{99}$ = 99th percentile of $e$ on held-out normal windows (records 400–499) = **1.02** for the live model. The offline Module 3 model uses its own calibrated value (1.0765).
+1. **Input:** a window `X` of shape `W × F` with `W = 30` and `F = 4` (`rf_power`, `etch_rate`, `chamber_pressure`, `etchant_gas_flow`).
+2. **Encoder:** an LSTM (hidden size 32). Its final hidden state is repeated `W` times.
+3. **Decoder:** an LSTM mapping the repeated hidden state back to the 4 channels, giving the reconstruction `X̂`.
+4. **Training:** MSE on normal windows only, using Adam (learning rate 10⁻³), batch size 64, 20 epochs.
+5. **Score:** the per-feature errors give the LSTM root cause.
+
+```
+e_t = (1 / (W · F)) · Σ_i Σ_j (X_ij − X̂_ij)²
+```
+
+6. **Threshold:** τ₉₉ = 99th percentile of `e` on held-out normal windows (records 400–499) = **1.02** for the live model. The offline Module 3 model uses its own calibrated value (1.0765).
 
 ### 4.3 Hybrid Decision Rule
-$$\text{LSTM}_{alarm} = e_t > \tau_{99}, \qquad \text{CUSUM}_{alarm} = S^{\max}_t > 8 \;\lor\; v_t \ge 1, \qquad \text{CUSUM}_{crit} = S^{\max}_t > 15 \;\lor\; v_t \ge 3$$
+```
+LSTM_alarm  = e_t > τ₉₉
+CUSUM_alarm = (S_max_t > 8)  OR  (v_t ≥ 1)
+CUSUM_crit  = (S_max_t > 15) OR  (v_t ≥ 3)
+```
 
-where $v_t$ is the number of limit violations.
+where `v_t` is the number of limit violations.
 
 | Health | Condition |
 | :--- | :--- |
-| **CRITICAL** | $\text{CUSUM}_{crit} \lor (\text{LSTM}_{alarm} \land \text{CUSUM}_{alarm})$ |
-| **WARNING** | otherwise, $\text{CUSUM}_{alarm} \lor \text{LSTM}_{alarm}$ |
+| **CRITICAL** | `CUSUM_crit` OR (`LSTM_alarm` AND `CUSUM_alarm`) |
+| **WARNING** | otherwise, `CUSUM_alarm` OR `LSTM_alarm` |
 | **HEALTHY** | otherwise |
 
 - **Hybrid score:**
-  $$H_t = \max\!\left(S^{\max}_t,\; 15\,\frac{e_t}{\tau_{99}}\cdot\mathbb{1}[\text{LSTM}_{alarm}]\right)$$
+  ```
+  H_t = max( S_max_t ,  15 · (e_t / τ₉₉) · 1[LSTM_alarm] )
+  ```
   The LSTM error is scaled so that τ maps to the CUSUM critical level.
-- **Severity:** $\min(1, H_t/25)$.
+- **Severity:** `min(1, H_t / 25)`.
 - **Detected by:** `CUSUM`, `LSTM-AE` or `CUSUM + LSTM-AE`.
 - **Root cause:** the channel(s) with the highest CUSUM. For an LSTM-only alarm, the channel(s) with the largest share of the reconstruction error.
 
 ### 4.4 SHAP Attribution (offline)
 A gradient-boosting classifier is trained to separate drift windows from normal windows. Kernel SHAP then attributes its output to the four etch features:
 
-$$\phi_j = \sum_{S \subseteq \mathcal{F}\setminus\{j\}} \frac{|S|!\,(|\mathcal{F}|-|S|-1)!}{|\mathcal{F}|!}\,\big[f(S\cup\{j\}) - f(S)\big]$$
+```
+φ_j = Σ over S ⊆ F \ {j} of   [ |S|! · (|F| − |S| − 1)! / |F|! ] · [ f(S ∪ {j}) − f(S) ]
+```
 
-The feature with the largest mean $|\phi_j|$ is the primary root cause in the offline pipeline.
+The feature with the largest mean `|φ_j|` is the primary root cause in the offline pipeline.
 
 ### 4.5 LCA Equations
-$$E_t = |\text{RF}_t - \text{RF}_{base}| \times 0.05\ \text{kWh}, \qquad C_t = E_t \times 0.42\ \text{kg CO}_2\text{e}, \qquad \eta_t = \max\!\left(0,\; 0.95 - 0.02\,\frac{E_t}{0.05}\right)$$
+```
+E_t = |RF_t − RF_base| × 0.05 kWh
+
+C_t = E_t × 0.42 kg CO₂e
+
+η_t = max(0,  0.95 − 0.02 · (E_t / 0.05))
+```
 
 ### 4.6 Financial Equations
-$$C_{scrap} = N_{defects}\times \$500, \qquad C_{energy} = \sum E_t \times \$0.15, \qquad C_{down} = (\text{severity}\times 2.5\,\text{h})\times \$2{,}500$$
+```
+C_scrap  = N_defects × $500
 
-$$\text{Loss} = C_{scrap}+C_{energy}+C_{down}, \qquad \text{Range} = [0.85\,\text{Loss},\; 1.25\,\text{Loss}]$$
+C_energy = Σ E_t × $0.15
+
+C_down   = (severity × 2.5 h) × $2,500
+
+Loss     = C_scrap + C_energy + C_down
+
+Range    = [ 0.85 × Loss ,  1.25 × Loss ]
+```
 
 ---
 
@@ -331,9 +361,9 @@ $$\text{Loss} = C_{scrap}+C_{energy}+C_{down}, \qquad \text{Range} = [0.85\,\tex
 
 ## 6. DATA DICTIONARY & FEATURE SCHEMA
 
-`data/processed/secom_processed.csv` holds 20 named channels chosen from the 590 anonymous SECOM columns. It also keeps the remaining SECOM columns (unnamed), the `Pass/Fail` label, and per-record impact columns (cost in USD) used by the impact module. All channel values are **z-scores** (mean 0, std 1 over the dataset). The process names and units below are **assigned by this project** to give each tool four interpretable channels. They are not the original SECOM channel meanings.
+`data/processed/secom_processed.csv` holds 20 surrogate-named channels. These are the first 20 features retained after pruning (in SECOM column order) out of the 590 anonymous SECOM columns. It also keeps the remaining SECOM columns (unnamed), the `Pass/Fail` label, and per-record impact columns (cost in USD) used by the impact module. All channel values are **z-scores** (mean 0, std 1 over the dataset). The process names and units below are **assigned by this project** to give each tool four interpretable channels. They are not the original SECOM channel meanings. Several channels hold values that would be impossible for the named quantity (for example `pad_pressure` is centred on zero and `particle_count` is entirely negative), so the units below are illustrative only. The full mapping from SECOM feature index to channel and workcell is in `secom_surrogate_channel_map.csv`.
 
-| Feature | Tool | Nominal unit (assigned) | Description |
+| Feature | Tool | Illustrative unit (assigned) | Stands in for |
 | :--- | :--- | :--- | :--- |
 | `rf_power` | ETCH | W | Plasma generator power |
 | `etch_rate` | ETCH | nm/min | Material removal rate |
