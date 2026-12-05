@@ -42,8 +42,8 @@ Semiconductor fabs process wafers through hundreds of tightly toleranced steps. 
 ARGUS demonstrates an end-to-end monitoring system for this problem:
 1. **Telemetry replay:** streams the real UCI SECOM fab dataset record by record, as if it were live.
 2. **Digital twin:** keeps an in-memory model of 6 fab tools and their health.
-3. **Hybrid drift detection:** combines adaptive CUSUM (per sensor) with an LSTM autoencoder (multivariate, etch tools) to raise warning and critical alerts.
-4. **Explainability:** each alert names a root-cause sensor. Kernel SHAP explains offline detections.
+3. **Hybrid drift detection:** combines adaptive CUSUM (per channel) with an LSTM autoencoder (multivariate, etch tools) to raise warning and critical alerts.
+4. **Explainability:** each alert names a root-cause channel. Kernel SHAP explains offline detections.
 5. **Impact & LCA:** converts deviations into cost (₹) and energy / CO₂ figures.
 6. **What-if simulation:** injects synthetic gradual, sudden and cyclical drift to study detection.
 
@@ -52,7 +52,7 @@ ARGUS demonstrates an end-to-end monitoring system for this problem:
 ### 1.3 Definitions & Acronyms
 | Term | Definition |
 | :--- | :--- |
-| **SECOM** | UCI semiconductor manufacturing dataset: 1,567 production runs × 590 sensors + pass/fail label. |
+| **SECOM** | UCI semiconductor manufacturing dataset: 1,567 production runs × 590 anonymised features + pass/fail label. |
 | **Digital Twin** | In-memory software model of fab tools, updated from streamed telemetry. |
 | **Drift** | A sustained shift of a process signal away from its normal behaviour. |
 | **CUSUM** | Cumulative Sum control chart, a sequential change-detection statistic. |
@@ -88,10 +88,10 @@ ARGUS demonstrates an end-to-end monitoring system for this problem:
 ### 2.1 Product Perspective & Pipeline
 
 ```
-[Raw SECOM: 1,567 runs × 590 sensors]  (data/raw, downloaded by scripts/prepare_data.py)
+[Raw SECOM: 1,567 runs × 590 anonymised features]  (data/raw, downloaded by scripts/prepare_data.py)
                │
                ▼
-[EDA/preprocessing.py]  impute, select 20 sensors, assign process names, z-score
+[EDA/preprocessing.py]  prune, impute, clip, take the first 20 retained features, assign surrogate channel names, z-score
                │
                ▼  data/processed/secom_processed.csv
 ┌───────────────────────────────────────────────────────────────────────────┐
@@ -100,7 +100,7 @@ ARGUS demonstrates an end-to-end monitoring system for this problem:
 │  [1. Ingestion]  cursor-based replay, 10 records/s requested by the UI   │
 │        │                                                                  │
 │        ▼                                                                  │
-│  [2. Digital Twin]  6 MachineState objects ─┬─► CUSUM per sensor         │
+│  [2. Digital Twin]  6 MachineState objects ─┬─► CUSUM per channel         │
 │        │                                     └─► LSTM-AE on etch window   │
 │        │                     hybrid rule ─► health, detected_by, events   │
 │        │                                                                  │
@@ -117,7 +117,7 @@ ARGUS demonstrates an end-to-end monitoring system for this problem:
 ```
 
 ### 2.2 Modelled Fab Tools
-| Tool | Stage | Sensors |
+| Tool | Stage | Channels (surrogate labels) |
 | :--- | :--- | :--- |
 | DEP-01 | Deposition | dep_temp, gas_flow_rate, film_thickness, chamber_vacuum |
 | LITHO-01 | Lithography | focus_offset, exposure_dose, alignment_error, lens_temp |
@@ -126,8 +126,10 @@ ARGUS demonstrates an end-to-end monitoring system for this problem:
 | CMP-01 | CMP Polish | pad_pressure, slurry_flow, rotation_speed, friction_coefficient |
 | CLEAN-01 | Wet Clean | bath_temp, chemical_ph, rinse_flow, particle_count |
 
+Channel names are surrogate labels assigned to SECOM feature columns. They carry no physical meaning.
+
 ### 2.3 User Classes
-- **Process engineers:** live tool health, per-sensor CUSUM, root cause, and event triage.
+- **Process engineers:** live tool health, per-channel CUSUM, root cause, and event triage.
 - **Sustainability managers:** energy loss, CO₂ and efficiency.
 - **Operations managers:** cost of drift (scrap, downtime, energy).
 - **Evaluators / developers:** benchmark results, API documentation (`/docs`), tests.
@@ -138,7 +140,7 @@ ARGUS demonstrates an end-to-end monitoring system for this problem:
 - **Communication:** HTTP/1.1 REST with JSON. In development the Vite server proxies `/api` to the backend, so one port (5173) serves both.
 
 ### 2.5 Design & Implementation Constraints
-- The SECOM sensors are anonymous, so the process names in §6 are labels assigned by the project.
+- The SECOM features are anonymous (no channel names and no process steps), so the channel and process names in §2.2 are labels assigned by the project, not a recovered mapping. Public fab datasets such as SECOM are released without channel semantics, so this is an explicit modelling choice. Only 20 of the 446 retained features are used; see the README and `secom_surrogate_channel_map.csv`.
 - SECOM rows are not evenly spaced in time. The replay treats them as consecutive samples.
 - Twin state is in memory. Restarting the API or pressing Replay starts from a clean state.
 - The live LSTM-AE runs on CPU. Inference on one 30×4 window must stay within the per-batch latency budget (NFR-01).
@@ -196,9 +198,9 @@ ARGUS demonstrates an end-to-end monitoring system for this problem:
 
 | Page | Content |
 | :--- | :--- |
-| Digital Twin | KPI cards (tools, healthy, warning, critical, replay position); one card per tool with health, severity gauge and live sensor values; selected-tool panel with per-sensor z-score and CUSUM bars (warning 8, critical 15), the LSTM-AE error vs τ₉₉ for the etch tools, the hybrid-score chart, and the engine that fired. |
+| Digital Twin | KPI cards (tools, healthy, warning, critical, replay position); one card per tool with health, severity gauge and live channel values; selected-tool panel with per-channel z-score and CUSUM bars (warning 8, critical 15), the LSTM-AE error vs τ₉₉ for the etch tools, the hybrid-score chart, and the engine that fired. |
 | Facility View 3D | Three.js model of the fab with tool health. |
-| Drift & Diagnosis | Event triage table, root cause, detected-by, sensor time series, measured benchmark panel. |
+| Drift & Diagnosis | Event triage table, root cause, detected-by, channel time series, measured benchmark panel. |
 | Impact & Financial | Cost breakdown and rolling impact chart (INR). |
 | Sustainability / LCA | Energy loss, CO₂ and efficiency charts. |
 | Models & Datasets | SECOM schema and statistics. |
@@ -209,7 +211,7 @@ ARGUS demonstrates an end-to-end monitoring system for this problem:
 ## 4. MATHEMATICAL & ALGORITHMIC FOUNDATIONS
 
 ### 4.1 Adaptive CUSUM (live twin)
-Inputs are already standardised, so the target is μ₀ = 0. For each sensor:
+Inputs are already standardised, so the target is μ₀ = 0. For each channel:
 
 $$d_t = |x_t - \mu_0|$$
 
@@ -219,7 +221,7 @@ $$S_0 = 0, \qquad S_t = \max\left(0,\; \lambda_t S_{t-1} + d_t - k\right)$$
 
 with allowance $k = 1.2$.
 - A **limit violation** is counted when $|x_t| > 2$.
-- The tool-level statistic is $S^{\max}_t = \max_j S_{t,j}$ over the tool's sensors.
+- The tool-level statistic is $S^{\max}_t = \max_j S_{t,j}$ over the tool's channels.
 
 ### 4.2 LSTM Autoencoder (live, etch tools)
 1. **Input:** a window $X \in \mathbb{R}^{W\times F}$ with $W = 30$ and $F = 4$ (`rf_power`, `etch_rate`, `chamber_pressure`, `etchant_gas_flow`).
@@ -245,7 +247,7 @@ where $v_t$ is the number of limit violations.
   The LSTM error is scaled so that τ maps to the CUSUM critical level.
 - **Severity:** $\min(1, H_t/25)$.
 - **Detected by:** `CUSUM`, `LSTM-AE` or `CUSUM + LSTM-AE`.
-- **Root cause:** the sensor(s) with the highest CUSUM. For an LSTM-only alarm, the sensor(s) with the largest share of the reconstruction error.
+- **Root cause:** the channel(s) with the highest CUSUM. For an LSTM-only alarm, the channel(s) with the largest share of the reconstruction error.
 
 ### 4.4 SHAP Attribution (offline)
 A gradient-boosting classifier is trained to separate drift windows from normal windows. Kernel SHAP then attributes its output to the four etch features:
@@ -279,7 +281,7 @@ $$\text{Loss} = C_{scrap}+C_{energy}+C_{down}, \qquad \text{Range} = [0.85\,\tex
 | GET | `/twin/facility` | Fleet summary (healthy / warning / critical counts) |
 | POST | `/twin/ingest?count=N` | Feed N records (1–100) into the twin; returns ingested count and cursor |
 | GET | `/drift/events` | Drift events (newest first) |
-| GET | `/drift/timeseries/{parameter}` | Sensor series with limits |
+| GET | `/drift/timeseries/{parameter}` | Channel series with limits |
 | GET | `/drift/benchmark` | Measured benchmark results (404 until `real_benchmark.py` has been run) |
 | GET | `/impact/aggregate` | Dataset-wide impact |
 | GET | `/impact/timeseries` | Rolling impact |
@@ -297,11 +299,11 @@ $$\text{Loss} = C_{scrap}+C_{energy}+C_{down}, \qquad \text{Range} = [0.85\,\tex
 | **FR-01** | The ingestion module shall replay the processed SECOM records in order and stop at the last record. |
 | **FR-02** | The digital twin shall keep a state object for each of the 6 tools. |
 | **FR-03** | The twin shall send alternate records to ETCH-01 and ETCH-02. |
-| **FR-04** | The twin shall update an adaptive CUSUM per sensor with k = 1.2 and decay 0.75 / 0.95. |
+| **FR-04** | The twin shall update an adaptive CUSUM per channel with k = 1.2 and decay 0.75 / 0.95. |
 | **FR-05** | The twin shall score each etch record with the LSTM-AE over the last 30 etch records once 30 are available. |
 | **FR-06** | The twin shall raise WARNING when CUSUM > 8, a ±2σ violation occurs, or the LSTM error > τ₉₉. |
 | **FR-07** | The twin shall raise CRITICAL when CUSUM > 15, at least 3 violations occur, or both detectors alarm together. |
-| **FR-08** | Every drift event shall record the detecting method and a root-cause sensor. |
+| **FR-08** | Every drift event shall record the detecting method and a root-cause channel. |
 | **FR-09** | If the LSTM model cannot be loaded, the twin shall continue with CUSUM-only detection and log a warning. |
 | **FR-10** | Resetting the telemetry stream shall also reset all twin state and events. |
 | **FR-11** | The offline pipeline shall compute SHAP attributions for detected drift windows. |
@@ -310,7 +312,7 @@ $$\text{Loss} = C_{scrap}+C_{energy}+C_{down}, \qquad \text{Range} = [0.85\,\tex
 | **FR-14** | The simulation module shall generate gradual, sudden and cyclical drift on request. |
 | **FR-15** | The benchmark shall report measured F1, detection latency and false-alarm rate for each detector. |
 | **FR-16** | The dashboard shall ingest 10 records/s while open; `POST /api/telemetry/reset` restarts the replay. |
-| **FR-17** | The dashboard shall show, per tool, the health, CUSUM per sensor, LSTM error vs τ (etch tools) and detecting method. |
+| **FR-17** | The dashboard shall show, per tool, the health, CUSUM per channel, LSTM error vs τ (etch tools) and detecting method. |
 | **FR-18** | The dashboard shall be reachable from another device on the same network through a single port. |
 
 ### 5.3 Non-Functional Requirements
@@ -319,7 +321,7 @@ $$\text{Loss} = C_{scrap}+C_{energy}+C_{down}, \qquad \text{Range} = [0.85\,\tex
 | **NFR-01** | Performance | A 10-record ingest (CUSUM + LSTM-AE) shall complete well within the 1 s polling interval on a laptop CPU. |
 | **NFR-02** | Reliability | The dashboard shall keep polling through transient API errors and show the API as offline instead of crashing. |
 | **NFR-03** | Reproducibility | Data preparation, model training, benchmark and evaluation shall be runnable from scripts in the repository. |
-| **NFR-04** | Explainability | 100% of drift events shall carry a root-cause sensor and the detecting method. |
+| **NFR-04** | Explainability | 100% of drift events shall carry a root-cause channel and the detecting method. |
 | **NFR-05** | Maintainability | Modules 1–8 shall be separate packages with single responsibilities. |
 | **NFR-06** | Testability | The hybrid rule shall be covered by unit tests that do not need a trained model. |
 | **NFR-07** | Portability | The backend shall run on Windows and Linux. The dashboard shall build with `npm run build`. |
@@ -329,7 +331,7 @@ $$\text{Loss} = C_{scrap}+C_{energy}+C_{down}, \qquad \text{Range} = [0.85\,\tex
 
 ## 6. DATA DICTIONARY & FEATURE SCHEMA
 
-`data/processed/secom_processed.csv` holds 20 named sensors chosen from the 590 anonymous SECOM columns. It also keeps the remaining SECOM columns (unnamed), the `Pass/Fail` label, and per-record impact columns (cost in USD) used by the impact module. All sensor values are **z-scores** (mean 0, std 1 over the dataset). The process names and units below are **assigned by this project** to give each tool four interpretable channels. They are not the original SECOM sensor meanings.
+`data/processed/secom_processed.csv` holds 20 named channels chosen from the 590 anonymous SECOM columns. It also keeps the remaining SECOM columns (unnamed), the `Pass/Fail` label, and per-record impact columns (cost in USD) used by the impact module. All channel values are **z-scores** (mean 0, std 1 over the dataset). The process names and units below are **assigned by this project** to give each tool four interpretable channels. They are not the original SECOM channel meanings.
 
 | Feature | Tool | Nominal unit (assigned) | Description |
 | :--- | :--- | :--- | :--- |
@@ -386,20 +388,20 @@ $$\text{Loss} = C_{scrap}+C_{energy}+C_{down}, \qquad \text{Range} = [0.85\,\tex
 ## 8. VIVA Q&A GUIDE
 
 **Q1. How is the digital twin implemented?**
-`src/2.twin/state_manager.py` keeps one `MachineState` per tool, holding sensor values, ±2σ limits, CUSUM registers, the LSTM score and health. Each streamed record updates the relevant tools. The dashboard polls the API every second and draws the production line, meters and event feed.
+`src/2.twin/state_manager.py` keeps one `MachineState` per tool, holding channel values, ±2σ limits, CUSUM registers, the LSTM score and health. Each streamed record updates the relevant tools. The dashboard polls the API every second and draws the production line, meters and event feed.
 
 **Q2. Is the stream real-time data?**
 It is a replay of the real SECOM dataset, served one record at a time to imitate live telemetry. The dashboard requests 10 records per second. The stream ends at record 1,567, and Replay restarts the stream and the twin together.
 
 **Q3. Which models detect drift live?**
 Both of them:
-- **Adaptive CUSUM** runs on every sensor of every tool.
+- **Adaptive CUSUM** runs on every channel of every tool.
 - The **LSTM autoencoder** runs on the four etch channels over a 30-record window.
 
 The hybrid rule in §4.3 combines them, and each alert states which method fired.
 
 **Q4. Why combine CUSUM and an LSTM-AE?**
-- CUSUM is cheap, per-sensor and interpretable. It is good for sustained shifts in one signal, but slow on repeating patterns.
+- CUSUM is cheap, per-channel and interpretable. It is good for sustained shifts in one signal, but slow on repeating patterns.
 - The LSTM-AE learns how the four etch channels normally move together. It catches multivariate and cyclical changes that CUSUM misses.
 
 In our evaluation the hybrid raised cyclical-drift F1 from 0.405 to 0.71, and caught 100% of critical drifts instead of 86.1%.
@@ -411,11 +413,11 @@ More warnings: the false-alarm rate rose from 18.8% to 34.8%, because SECOM itse
 It is the 99th percentile of reconstruction error on held-out normal windows (records 400–499), which is 1.02 for the live model. Normal data therefore crosses τ about 1% of the time.
 
 **Q7. How is the root cause found?**
-- **Live:** the sensor with the highest CUSUM. For an LSTM-only alarm, the sensor with the largest reconstruction error.
+- **Live:** the channel with the highest CUSUM. For an LSTM-only alarm, the channel with the largest reconstruction error.
 - **Offline:** Kernel SHAP on a gradient-boosting surrogate ranks the four etch features.
 
-**Q8. Are the sensor names real?**
-No. SECOM sensors are anonymous. We selected 20 columns and assigned process names so that each tool has four channels. The detection results do not depend on the names.
+**Q8. Are the channel names real?**
+No. SECOM channels are anonymous. We selected 20 columns and assigned process names so that each tool has four channels. The detection results do not depend on the names.
 
 **Q9. How are LCA and cost computed?**
 - **Energy:** 0.05 kWh per unit of RF deviation.
